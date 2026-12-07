@@ -2,9 +2,9 @@
 agent CLIs `claude`, `agy`, `opencode`, `hermes` (the owner's command, run in a configured working directory, prompt on stdin).
 
 What each adapter guarantees, and nothing else:
-- usage: tokens in, tokens out and cost as the HOST reports them; a reply with any of the three missing returns `usage=None` and flips
-  `reports_usage` to False (the pipeline then refuses a measured dry run and a real run, and says so). No price table exists: a host that
-  reports tokens but no cost is unmetered. Format read: ONE envelope, a JSON object with `result`|`text`|`response`|`output` and
+- usage: tokens in, tokens out and cost as the HOST reports them; a reply with neither a cost nor both token counts flips
+  `reports_usage` to False (the pipeline then refuses a measured dry run and a real run, and says so). Tokens without a cost are converted
+  by the pipeline with the owner's `price_in_per_mtok.<vendor>` / `price_out_per_mtok.<vendor>`; with no price they are unmetered. Format read: ONE envelope, a JSON object with `result`|`text`|`response`|`output` and
   `usage.{input_tokens|prompt_tokens, output_tokens|completion_tokens}` and `total_cost_usd`|`usage.cost`|`cost`. NOT verified against any
   real CLI; the command line (flags that make a CLI print it) is the owner's configuration.
 - `rate_limited` (HTTP 429, or the host's own words with a failing reply) raises HostStop once: no retry here or anywhere.
@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import urllib.error
@@ -123,7 +124,7 @@ def parse_envelope(raw: str) -> tuple[str, Usage | None, bool]:
 
 
 def _complete(u: Usage | None) -> bool:
-    return u is not None and u.tokens_in is not None and u.tokens_out is not None and u.cost is not None
+    return u is not None and (u.cost is not None or (u.tokens_in is not None and u.tokens_out is not None))
 
 
 def _stop_text(secret: str | None, text: str) -> str:
@@ -254,6 +255,43 @@ def build_host(spec: HostSpec):
     _need(spec, "endpoint", "command", "workdir", "time_limit_seconds")
     _endpoint_hostport(spec.endpoint)
     return AgentHost(spec)
+
+
+# --- host construction from the owner's settings (D45) ------------------------------------------------------------------------
+def missing_keys(st) -> list[str]:
+    """Every setting key a run needs to build its two hosts and reach the four Server services; nothing is defaulted."""
+    miss = []
+    for role in ROLES:
+        for k in (f"{role}_host", f"{role}_vendor"):
+            if st.get(k) is None:
+                miss.append(k)
+        need = ("endpoint", "credential_file", "time_limit_seconds", "model") if st.get(f"{role}_host") == "api" \
+            else ("endpoint", "command", "workdir", "time_limit_seconds")
+        if st.get(f"{role}_host") is not None:
+            miss += [f"host.{role}.{f}" for f in need if st.get(f"host.{role}.{f}") is None]
+    miss += [f"feeder_url.{n}" for n in FEEDER_NAMES if st.get(f"feeder_url.{n}") is None]
+    return miss
+
+
+def from_settings(st) -> "RoleHosts":
+    """Builds the RoleHosts the settings describe. Refuses naming EVERY missing key (`missing_setting:<first>`)."""
+    miss = missing_keys(st)
+    if miss:
+        raise Refused(f"missing_setting:{miss[0]}", f"unset: {', '.join(miss)} (the owner's configuration, `desk settings set`; no defaults)")
+    specs = []
+    for role in ROLES:
+        g = lambda f, role=role: st.get(f"host.{role}.{f}")
+        specs.append(HostSpec(
+            name=st.get(f"{role}_host"), vendor=st.get(f"{role}_vendor"), endpoint=g("endpoint"),
+            command=tuple(shlex.split(g("command"))) if g("command") else None,
+            workdir=Path(g("workdir")) if g("workdir") else None, time_limit_seconds=g("time_limit_seconds"),
+            credential_file=Path(g("credential_file")) if g("credential_file") else None, credential_env=g("credential_env"),
+            params=(("model", g("model")),) if g("model") else ()))
+    return RoleHosts(*specs)
+
+
+def feeders_from_settings(st) -> dict:
+    return {n: st.get(f"feeder_url.{n}") for n in FEEDER_NAMES}
 
 
 # --- one host per role ---------------------------------------------------------------------------------------------------------

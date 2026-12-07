@@ -34,5 +34,5 @@ def _vendors(settings, host=None):
 
 
 def _metering(settings, host):
-    if not getattr(host, "reports_usage", False) and settings.get("unmetered_ok") is not True:
-        raise Refused("unmetered_host", "the agent host cannot report usage and unmetered_ok is not recorded")
+    if not getattr(host, "reports_usage", False):
+        raise Refused("unmetered_host", "the agent host cannot report usage: a real run is refused (no override exists)")

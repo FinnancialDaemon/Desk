@@ -1,5 +1,7 @@
 """Home and database connection strings. Home: --home, else $DESK_HOME, else $FINDAEMON_HOME/desk, else ~/.desk.
-A DSN per role (owner, intake, run) comes from $DESK_PG_DSN_<ROLE> or <home>/secrets/pg_<role>.dsn (mode 600); never printed."""
+A DSN per role comes from $DESK_PG_DSN_<ROLE> or, for owner and run, <home>/secrets/pg_<role>.dsn (mode 600); never printed.
+The INTAKE daemon reads ONLY $DESK_PG_DSN_INTAKE (a systemd EnvironmentFile that points at etc/secrets/desk-intake/pg_intake.dsn): it never
+looks in the run job's folder (etc/secrets/desk/) or in <home>/secrets."""
 from __future__ import annotations
 
 import os
@@ -27,6 +29,8 @@ def dsn(h: Path, role: str) -> str:
     env = os.environ.get(f"DESK_PG_DSN_{role.upper()}")
     if env:
         return env.strip()
+    if role == "intake":
+        raise ConfigError("no connection string for role intake: set DESK_PG_DSN_INTAKE (an EnvironmentFile of the service unit)")
     f = Path(h) / "secrets" / f"pg_{role}.dsn"
     if not f.exists():
         raise ConfigError(f"no connection string for role {role}: set DESK_PG_DSN_{role.upper()} or create {f} (mode 600)")

@@ -38,7 +38,7 @@ def test_settings_unset_means_refusal_naming_the_setting(tmp_path):
 def test_settings_validate_types_and_refuse_floats_and_unknown(tmp_path):
     st = S.Settings(tmp_path)
     for k, v in [("nope", 1), ("quota_per_user", 1.5), ("quota_per_user", -1), ("per_run_cap", 5.0), ("per_run_cap", "abc"),
-                 ("revision_rounds_max", 3), ("cap.system", "1"), ("cap.bad.x", "1"), ("analyst_vendor", ""), ("unmetered_ok", "yes")]:
+                 ("revision_rounds_max", 3), ("cap.system", "1"), ("cap.bad.x", "1"), ("analyst_vendor", ""), ("unmetered_ok", True)]:
         with pytest.raises(ConfigError):
             st.set(k, v)
 

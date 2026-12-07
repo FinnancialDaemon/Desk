@@ -9,7 +9,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import admission, config, daemon, intake, retention, profile as P, settings as S, tokens as T
+from . import admission, config, daemon, intake, retention, hosts as hosts_mod, profile as P, settings as S, tokens as T
 from .clock import SystemClock
 from .errors import ConfigError, DeskError, Refused
 
@@ -21,7 +21,7 @@ def _parse_value(name, text):
         if text not in ("true", "false"):
             raise ConfigError(f"{name} must be true or false")
         return text == "true"
-    if name in S.INTS:
+    if S.is_int_name(name):
         try:
             return int(text)
         except ValueError:
@@ -128,9 +128,20 @@ def _dispatch(args, home: Path, deps, clock) -> int:
         else:
             host_problems = []
             hosts = deps.get("hosts")
+            feeders = deps.get("feeders")
+            if hosts is None and not hosts_mod.missing_keys(st):
+                try:
+                    hosts, feeders = hosts_mod.from_settings(st), hosts_mod.feeders_from_settings(st)
+                except (Refused, ConfigError) as e:
+                    print("hosts: " + e.reason, file=sys.stderr)
+                    host_problems.append(e.reason)
+            elif hosts is None:
+                miss = hosts_mod.missing_keys(st)
+                print("unset for a host: " + ", ".join(miss), file=sys.stderr)
+                host_problems.append("hosts")
             if hosts is not None:                              # D45: generated from the configuration, shown here
                 try:
-                    _out({"network_allow_list": hosts.allow_list(deps.get("feeders") or {})})
+                    _out({"network_allow_list": hosts.allow_list(feeders or {})})
                 except Refused as e:
                     print("allow-list: " + e.reason, file=sys.stderr)
                     host_problems.append(e.reason)
@@ -227,11 +238,13 @@ def _run(args, home, deps, clock) -> int:
         started_by = deps["started_by"]
     if args.dry_run and started_by != "owner":
         raise Refused("dry_run_owner_only", "a dry run is started only by the owner at the shell")
-    host, source = deps.get("host"), deps.get("source")
-    if host is None or source is None:
-        raise Refused("no_host", "no agent host or evidence reader is configured: the adapters exist (api, claude, agy, opencode, hermes) but the settings that choose a host per role are not defined yet (open question to the owner)")
-    store = _store(args, "run", deps)
     st = S.Settings(home)
+    host, source = deps.get("host"), deps.get("source")
+    if host is None:
+        host = hosts_mod.from_settings(st)                  # refuses naming every unset key (missing_setting:<first>)
+    if source is None:
+        raise Refused("no_source", "no evidence reader is configured: the feeder URLs are settings (feeder_url.*) but where each service's read-token file lives is not defined yet (open question to the owner)")
+    store = _store(args, "run", deps)
     job = RunJob(store, st, source, host, clock, Outbox(home), P.active(home), instance_id=args.instance)
     res = job.run("dry" if args.dry_run else "real", started_by, sample=args.sample, max_candidates=args.max_candidates)
     _out({"run_id": res.run_id, "kind": res.kind, "stop_reason": res.stop_reason, "complete": res.complete, "candidates": res.candidates,

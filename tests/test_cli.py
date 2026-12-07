@@ -54,7 +54,7 @@ def test_tokens_require_ttl_and_never_store_the_secret(tmp_path, capsys):
 
 def test_run_refusals_exit_4_and_name_what_is_missing(tmp_path, capsys):
     code, out, _ = run(tmp_path, "run", capsys=capsys)
-    assert code == 4 and "no_host" in out.err
+    assert code == 4 and "missing_setting:analyst_host" in out.err and "host.analyst.command" not in out.err   # names what is missing
     deps = {"host": FakeHost({}), "source": FakeSource(), "started_by": "scheduler"}
     code, out, d = run(tmp_path, "run", deps=deps, capsys=capsys)
     assert code == 0 or code == 4

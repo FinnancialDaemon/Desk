@@ -1,5 +1,6 @@
 """desk.md section 5 and section 11 items 2, 3, 5, 7, 8, 10, 11 through the run job (fake host, fake source, in-memory store)."""
 import json
+from decimal import Decimal
 import logging
 import os
 
@@ -160,11 +161,12 @@ def test_candidate_in_progress_when_cap_hits_is_abandoned_and_stays_queued(tmp_p
     assert store.processed_refs(job.profile.hash) == set()
 
 
-def test_unreadable_usage_is_charged_the_per_call_max_in_a_real_run(tmp_path):
+def test_unreadable_usage_in_a_real_run_is_charged_the_per_call_max_then_stops_unmetered(tmp_path):
     host = FakeHost({"analyst": [json.dumps(draft())], "counsel": [counsel("approve")]}, usage=Usage(None, None, None))
     job, store, st, _, src = rig(tmp_path, host=host, per_call_max_cost="2.5")
     res = job.run("real", "scheduler")
-    assert store.run_usage_sum(res.run_id) == 5
+    assert res.stop_reason == "unmetered_host" and res.filed == 0 and not bundles(tmp_path)
+    assert store.run_usage_sum(res.run_id) == Decimal("2.5")                  # the call happened: charged, never zero
 
 
 # --- feeders ------------------------------------------------------------------------------------------------------------------

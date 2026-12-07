@@ -403,7 +403,7 @@ def test_tokens_without_cost_do_not_make_a_measured_dry_run(tmp_path):
     assert r.stop_reason == "unmetered_host" and store.latest_dry_figures() == [] and not store.has_dry_run()
 
 
-def test_real_run_with_unreported_usage_stops_unless_unmetered_ok(tmp_path):
+def test_real_run_with_unreported_usage_stops_and_no_override_exists(tmp_path):
     job, store, st, host, src = job_with(tmp_path, Scripted(replies()))
     from desk.host import HostResult
     orig = host.run_session
@@ -415,8 +415,9 @@ def test_real_run_with_unreported_usage_stops_unless_unmetered_ok(tmp_path):
     r = job.run("real", "scheduler")
     assert r.stop_reason == "unmetered_host" and r.filed == 0 and not bundles(tmp_path)
     assert store.processed_refs(job.profile.hash) == set()               # the candidate stays pending
-    st.set("unmetered_ok", True)
-    assert job.run("real", "scheduler").stop_reason == "done"
+    with pytest.raises(ConfigError):
+        st.set("unmetered_ok", True)                                       # removed: nothing makes an unmetered real run possible
+    assert job.run("real", "scheduler").stop_reason == "unmetered_host"
 
 
 def test_rate_limited_stops_the_run_leaves_candidates_pending_and_is_not_retried(tmp_path):
@@ -490,7 +491,7 @@ def test_negative_or_non_finite_cost_and_tokens_are_unreadable_usage(tmp_path, f
     f = fakehttp([(200, {"choices": [{"message": {"content": "x"}}], "usage": {"prompt_tokens": 5, "completion_tokens": 2, "cost": bad}})])
     h = H.build_host(api_spec(tmp_path, f.url))
     r = h.run_session("counsel", "vb", "p", None)
-    assert r.usage.cost is None and h.reports_usage is False
+    assert r.usage.cost is None and h.reports_usage is True        # tokens only: the owner's price decides (see test_host_settings)
     t, u, _ = H.parse_envelope(json.dumps({"result": "x", "usage": {"input_tokens": -3, "output_tokens": 2}, "total_cost_usd": bad}))
     assert u is None or (u.tokens_in is None and u.cost is None)
 

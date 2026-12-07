@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import ROUND_UP, Decimal
 
 from . import bundle as B
 from . import gates, prompts
@@ -21,7 +21,7 @@ from . import snapshot as SN
 from . import validator as V
 from .draft import DraftError, check_verdict, parse_json_object
 from .errors import ConfigError, DeskError, FeederError, NotFound, Refused
-from .host import HostStop
+from .host import HostStop, Usage
 from .meter import CapStop, Meter
 
 log = logging.getLogger("desk")
@@ -176,20 +176,30 @@ class RunJob:
         meter.check(c.pool, vendor)
         from .toolkit import Toolkit
         result = self.host.run_session(role, vendor, prompt, Toolkit(self.source))
-        u = result.usage
-        if u is None or None in (u.tokens_in, u.tokens_out, u.cost):
-            # a dry run must measure every call; a real run charges one unreadable figure the per-call maximum (desk.md) unless the host
-            # itself now says it cannot report usage and the owner has not recorded unmetered_ok
-            real_ok = self.kind == "real" and (getattr(self.host, "reports_usage", False) or self.settings.get("unmetered_ok") is True)
-            if not real_ok:
-                if self.kind == "real":
-                    meter.record(role, c.pool, vendor, c.ref, None)     # the call happened: charged the per-call maximum, never zero
-                raise HostStop("unmetered_host", "the host did not report tokens and cost for a call: not a measured run (no price table is invented)")
-        cost = meter.record(role, c.pool, vendor, c.ref, result.usage)
+        usage = self._priced(result.usage, vendor)
+        if usage is None or usage.cost is None:
+            # no cost the host reported and no owner's price to convert its tokens: not metered. A real run is refused (the call happened:
+            # charged the per-call maximum, never zero); a dry run cannot measure from it either. Nothing is filed from this call.
+            if self.kind == "real":
+                meter.record(role, c.pool, vendor, c.ref, None)
+            raise HostStop("unmetered_host", "the host reported no cost and no price is set for its tokens: not a measured run (set price_in_per_mtok and price_out_per_mtok for the vendor)")
+        cost = meter.record(role, c.pool, vendor, c.ref, usage)
         key = (c.pool, vendor, role)
         costs.setdefault(c.ref, {}).setdefault(key, Decimal(0))
         costs[c.ref][key] += cost
         return result.text
+
+    def _priced(self, u, vendor):
+        """The host's own cost when it reports one; else both token counts times the owner's per-million prices; else no cost."""
+        if u is None or u.cost is not None:
+            return u
+        if u.tokens_in is None or u.tokens_out is None:
+            return u
+        p_in, p_out = self.settings.price("in", vendor), self.settings.price("out", vendor)
+        if p_in is None or p_out is None:
+            return u
+        cost = ((Decimal(u.tokens_in) * p_in + Decimal(u.tokens_out) * p_out) / Decimal(1_000_000)).quantize(Decimal("0.000001"), rounding=ROUND_UP)
+        return Usage(u.tokens_in, u.tokens_out, cost)
 
     def _analyst_draft(self, c, snap, meter, costs, n, feedback):
         """One Analyst call and its validation -> {n, raw, body, validator}. A reply that is not a JSON object is a V1 failure."""

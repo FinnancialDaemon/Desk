@@ -9,7 +9,7 @@ from desk import admission, gates
 from desk import settings as S
 from desk import tokens as T
 from desk.clock import FakeClock
-from desk.errors import Refused
+from desk.errors import ConfigError, Refused
 from desk.host import Usage
 from desk.meter import CapStop, Meter
 from fakes import FakeHost
@@ -63,8 +63,10 @@ def test_gate_refusals_each_with_a_stop_reason(tmp_path):
     with pytest.raises(Refused) as e:
         gates.check_real(st, profile(), store, FakeHost({}, reports_usage=False))
     assert e.value.stop_reason == "unmetered_host"
-    st.set("unmetered_ok", True)
-    gates.check_real(st, profile(), store, FakeHost({}, reports_usage=False))
+    with pytest.raises(ConfigError):                                  # no override exists any more
+        st.set("unmetered_ok", True)
+    with pytest.raises(Refused):
+        gates.check_real(st, profile(), store, FakeHost({}, reports_usage=False))
 
 
 def test_each_unset_budget_setting_is_refused_by_name(tmp_path):
