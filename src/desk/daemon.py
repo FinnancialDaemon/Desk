@@ -112,6 +112,10 @@ def stop(home: Path, instance: str, out) -> int:
     os.kill(pid, signal.SIGTERM)
     deadline = time.time() + STOP_WAIT_S
     while time.time() < deadline:
+        try:
+            os.waitpid(pid, os.WNOHANG)          # reap it when it is our own child (a zombie still answers kill 0)
+        except ChildProcessError:
+            pass
         if not pid_alive(pid):
             pidfile(home, instance).unlink(missing_ok=True)
             out("desk stopped")
