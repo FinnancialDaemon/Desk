@@ -1,0 +1,193 @@
+"""`desk` command line (desk.md section 2.1; verb names are PROPOSED). Exit codes: 0 ok, 2 usage or configuration error, 4 refused
+(a gate, an unset owner number, no host), 5 an unexpected dependency failure. `main(argv, deps)` takes injected dependencies for tests.
+Not built: start, stop, status (pidfile management), tokens rotate and audit."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from . import admission, config, intake, profile as P, settings as S, tokens as T
+from .clock import SystemClock
+from .errors import ConfigError, DeskError, Refused
+
+PROG = "desk"
+
+
+def _parse_value(name, text):
+    if name in S.BOOLS:
+        if text not in ("true", "false"):
+            raise ConfigError(f"{name} must be true or false")
+        return text == "true"
+    if name in S.INTS:
+        try:
+            return int(text)
+        except ValueError:
+            raise ConfigError(f"{name} must be an integer") from None
+    return text
+
+
+def _out(obj):
+    print(json.dumps(obj, indent=1, sort_keys=True, default=str))
+
+
+def build(argv=None):
+    ap = argparse.ArgumentParser(prog=PROG)
+    ap.add_argument("--home")
+    ap.add_argument("--instance", default="desk")
+    ap.add_argument("--port", type=int, default=8706)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("serve")
+    r = sub.add_parser("run")
+    r.add_argument("--dry-run", action="store_true")
+    r.add_argument("--sample", type=int)
+    r.add_argument("--max-candidates", type=int)
+    pf = sub.add_parser("profile").add_subparsers(dest="sub", required=True)
+    pf.add_parser("set").add_argument("file")
+    pf.add_parser("use").add_argument("hash")
+    pf.add_parser("show")
+    pf.add_parser("list")
+    st = sub.add_parser("settings").add_subparsers(dest="sub", required=True)
+    s = st.add_parser("set")
+    s.add_argument("name"); s.add_argument("value")
+    st.add_parser("show")
+    st.add_parser("check")
+    tk = sub.add_parser("tokens").add_subparsers(dest="sub", required=True)
+    c = tk.add_parser("create")
+    c.add_argument("name"); c.add_argument("--ttl")
+    tk.add_parser("list")
+    tk.add_parser("revoke").add_argument("selector")
+    sb = sub.add_parser("submissions").add_subparsers(dest="sub", required=True)
+    sb.add_parser("list")
+    sb.add_parser("show").add_argument("id")
+    rn = sub.add_parser("runs").add_subparsers(dest="sub", required=True)
+    rn.add_parser("list")
+    rn.add_parser("show").add_argument("id")
+    return ap
+
+
+def _store(args, role, deps):
+    if deps and "store" in deps:
+        return deps["store"]
+    from .store import PgStore
+    return PgStore(config.dsn(config.home(args.home), role))
+
+
+def main(argv=None, deps=None) -> int:
+    args = build().parse_args(argv)
+    home = config.home(args.home)
+    deps = deps or {}
+    clock = deps.get("clock") or SystemClock()
+    try:
+        return _dispatch(args, home, deps, clock)
+    except Refused as e:
+        print(f"refused: {e.stop_reason}: {e.reason}", file=sys.stderr)
+        return 4
+    except DeskError as e:
+        print(f"error: {e.reason}", file=sys.stderr)
+        return 2
+
+
+def _dispatch(args, home: Path, deps, clock) -> int:
+    cmd = args.cmd
+    if cmd == "profile":
+        if args.sub == "set":
+            h = P.save(home, json.loads(Path(args.file).read_text()))
+            print(h)
+        elif args.sub == "use":
+            P.use(home, args.hash)
+        elif args.sub == "show":
+            p = P.active(home)
+            if p is None:
+                print("no active profile", file=sys.stderr)
+                return 4
+            _out({"hash": p.hash, **p.raw})
+        else:
+            for h in P.list_hashes(home):
+                print(h)
+        return 0
+    if cmd == "settings":
+        st = S.Settings(home)
+        if args.sub == "show":
+            _out({"set": st.data, "missing_for_run": st.missing_for_run()})
+        elif args.sub == "set":
+            v = _parse_value(args.name, args.value)
+            if args.name == "submissions_enabled" and v is True:
+                admission.enable_submissions(st, _store(args, "owner", deps))
+            else:
+                st.set(args.name, v)
+        else:
+            problems = admission.check(st, _store(args, "owner", deps), _store(args, "owner", deps).count_submit_tokens())
+            for p in problems:
+                print("admission: " + p, file=sys.stderr)
+            miss = st.missing_for_run()
+            if miss:
+                print("unset for a run: " + ", ".join(miss), file=sys.stderr)
+            return 4 if problems or miss else 0
+        return 0
+    if cmd == "tokens":
+        store = _store(args, "owner", deps)
+        svc = T.TokenService(store, clock)
+        if args.sub == "create":
+            adm = admission.token_admission(S.Settings(home), store)
+            tid, token = svc.create(args.name, args.ttl, admission=adm)
+            print(token)                            # shown once; never stored
+        elif args.sub == "list":
+            _out(svc.list())
+        else:
+            svc.revoke(args.selector)
+        return 0
+    if cmd in ("submissions", "runs"):
+        store = _store(args, "owner", deps)
+        if cmd == "submissions":
+            if args.sub == "list":
+                _out(store.list_submissions())
+            else:
+                row = store.get_submission(args.id)
+                if row is None:
+                    raise DeskError("no such submission")
+                _out({k: row[k] for k in ("submission_id", "token_name", "symbol", "state", "received_at")})   # no user text exists
+        elif args.sub == "list":
+            _out(store.list_runs())
+        else:
+            row = store.get_run(args.id)
+            if row is None:
+                raise DeskError("no such run")
+            _out(row)
+        return 0
+    if cmd == "serve":
+        from .server import make_server
+        store = _store(args, "intake", deps)
+        it = intake.Intake(store, T.TokenService(store, clock), S.Settings(home), clock, lambda: P.active(home) is not None)
+        srv = make_server(it, "127.0.0.1", args.port)
+        print(f"desk intake on 127.0.0.1:{srv.server_address[1]}", file=sys.stderr)
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        return 0
+    if cmd == "run":
+        return _run(args, home, deps, clock)
+    return 2
+
+
+def _run(args, home, deps, clock) -> int:
+    from .outbox import Outbox
+    from .pipeline import RunJob
+    started_by = "owner" if (sys.stdin.isatty() and os.environ.get("DESK_STARTED_BY") != "scheduler") else "scheduler"
+    if deps.get("started_by"):
+        started_by = deps["started_by"]
+    if args.dry_run and started_by != "owner":
+        raise Refused("dry_run_owner_only", "a dry run is started only by the owner at the shell")
+    host, source = deps.get("host"), deps.get("source")
+    if host is None or source is None:
+        raise Refused("no_host", "no agent host or evidence reader is installed: the real adapters are not built in this version")
+    store = _store(args, "run", deps)
+    st = S.Settings(home)
+    job = RunJob(store, st, source, host, clock, Outbox(home), P.active(home), instance_id=args.instance)
+    res = job.run("dry" if args.dry_run else "real", started_by, sample=args.sample, max_candidates=args.max_candidates)
+    _out({"run_id": res.run_id, "kind": res.kind, "stop_reason": res.stop_reason, "complete": res.complete, "candidates": res.candidates,
+          "filed": res.filed})
+    return 0 if res.stop_reason == "done" else 4

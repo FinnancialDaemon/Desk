@@ -177,3 +177,16 @@ def test_server_refuses_a_non_loopback_bind(env):
     from desk.server import make_server
     with pytest.raises(Exception):
         make_server(env[0], "0.0.0.0", 0)
+
+
+def test_no_route_ever_returns_the_token_name_or_a_user_identifier(env):
+    it, store, amy, bob, *_ = env
+    seen = []
+    sid = call(it, "POST", "/v1/submissions", amy, {"symbol": "AAPL"})
+    seen.append(sid)
+    store.set_submission(sid[1]["submission_id"], "approved", {"feedback": []}, "th-1")
+    for r in (call(it, "GET", f"/v1/submissions/{sid[1]['submission_id']}", amy), call(it, "GET", "/v1/health"),
+              call(it, "POST", "/v1/submissions", amy, {"symbol": "AAPL", "x": 1}), call(it, "GET", "/v1/submissions/x", bob)):
+        seen.append(r)
+    blob = json.dumps(seen)
+    assert "amy" not in blob and "bob" not in blob and "th-1" not in blob and "token_name" not in blob
