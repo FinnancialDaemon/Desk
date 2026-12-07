@@ -1,6 +1,6 @@
 """`desk` command line (desk.md section 2.1; verb names are PROPOSED). Exit codes: 0 ok, 2 usage or configuration error, 4 refused
 (a gate, an unset owner number, no host), 5 an unexpected dependency failure. `main(argv, deps)` takes injected dependencies for tests.
-Not built: start, stop, status (pidfile management), tokens rotate and audit."""
+Not built: tokens rotate and audit."""
 from __future__ import annotations
 
 import argparse
@@ -9,7 +9,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import admission, config, intake, profile as P, settings as S, tokens as T
+from . import admission, config, daemon, intake, profile as P, settings as S, tokens as T
 from .clock import SystemClock
 from .errors import ConfigError, DeskError, Refused
 
@@ -40,6 +40,8 @@ def build(argv=None):
     ap.add_argument("--port", type=int, default=8706)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve")
+    for n in ("start", "stop", "status"):
+        sub.add_parser(n)
     r = sub.add_parser("run")
     r.add_argument("--dry-run", action="store_true")
     r.add_argument("--sample", type=int)
@@ -157,20 +159,41 @@ def _dispatch(args, home: Path, deps, clock) -> int:
                 raise DeskError("no such run")
             _out(row)
         return 0
+    if cmd in ("start", "stop", "status"):
+        out = lambda t: print(t, flush=True)
+        if cmd == "start":
+            return daemon.start(home, args.instance, args.port, out)
+        return daemon.stop(home, args.instance, out) if cmd == "stop" else daemon.status(home, args.instance, args.port, out)
     if cmd == "serve":
-        from .server import make_server
-        store = _store(args, "intake", deps)
-        it = intake.Intake(store, T.TokenService(store, clock), S.Settings(home), clock, lambda: P.active(home) is not None)
-        srv = make_server(it, "127.0.0.1", args.port)
-        print(f"desk intake on 127.0.0.1:{srv.server_address[1]}", file=sys.stderr)
-        try:
-            srv.serve_forever()
-        except KeyboardInterrupt:
-            pass
-        return 0
+        return _serve(args, home, deps, clock)
     if cmd == "run":
         return _run(args, home, deps, clock)
     return 2
+
+
+def _serve(args, home, deps, clock) -> int:
+    import signal
+    import threading
+    from .server import make_server
+    if daemon.refuse_if_running(home, args.instance, lambda t: print(t, file=sys.stderr)):
+        return 1
+    store = _store(args, "intake", deps)
+    it = intake.Intake(store, T.TokenService(store, clock), S.Settings(home), clock, lambda: P.active(home) is not None)
+    srv = make_server(it, "127.0.0.1", args.port)
+    daemon.write_pid(home, args.instance)
+    stop = threading.Event()
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, lambda *_: stop.set())
+        signal.signal(signal.SIGINT, lambda *_: stop.set())
+    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+    t.start()
+    print(f"desk intake on 127.0.0.1:{srv.server_address[1]}", file=sys.stderr, flush=True)
+    try:
+        stop.wait()
+    finally:
+        srv.shutdown(); srv.server_close(); t.join(5)
+        daemon.pidfile(home, args.instance).unlink(missing_ok=True)
+    return 0
 
 
 def _run(args, home, deps, clock) -> int:
