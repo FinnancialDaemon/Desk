@@ -40,7 +40,7 @@ def test_model_side_modules_have_no_network_imports():
 def test_intake_daemon_modules_hold_no_credential_model_or_outbound_code():
     """desk.md section 2: the intake daemon has no LLM credential, no model call and no outbound call."""
     outbound = {"urllib", "ssl", "requests", "smtplib", "ftplib", "http.client", "asyncio"}
-    forbidden_internal = {"creds", "host", "pipeline", "prompts", "toolkit", "meter", "validator", "outbox", "bundle"}
+    forbidden_internal = {"creds", "host", "pipeline", "prompts", "toolkit", "meter", "validator", "outbox", "bundle", "evidence"}
     for name in ("intake.py", "server.py", "tokens.py"):
         for n in _imports(SRC / name):
             assert n.split(".")[0] not in outbound and n not in outbound, (name, n)
