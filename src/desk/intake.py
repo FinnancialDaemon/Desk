@@ -48,11 +48,18 @@ class Intake:
             return self._get(headers, m.group(1))
         return self._err(404, "not_found", "no such route")
 
+    def _audited(self, tok, template, result):
+        self.tokens.audit_call(tok["id"], template, result[0])        # endpoint template only: no symbol, no submission id
+        return result
+
     def _post(self, headers, body: bytes):
         try:
             tok = self._auth(headers)
         except AuthError as e:
             return self._err(401, "unauthorized", e.reason)
+        return self._audited(tok, "POST /v1/submissions", self._post_checked(tok, body))
+
+    def _post_checked(self, tok, body: bytes):
         if len(body) > MAX_BODY:
             return self._err(422, "invalid_field", f"the body is at most {MAX_BODY} bytes")
         try:
@@ -83,5 +90,6 @@ class Intake:
             return self._err(401, "unauthorized", e.reason)
         row = self.store.get_submission(sid, tok["name"])
         if row is None:
-            return self._err(404, "not_found", "no such submission")
-        return 200, self._env("ok", {"submission_id": row["submission_id"], "state": row["state"], "result": row["result"]})
+            return self._audited(tok, "GET /v1/submissions/{id}", self._err(404, "not_found", "no such submission"))
+        return self._audited(tok, "GET /v1/submissions/{id}",
+                             (200, self._env("ok", {"submission_id": row["submission_id"], "state": row["state"], "result": row["result"]})))

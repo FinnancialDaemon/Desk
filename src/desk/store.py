@@ -136,11 +136,12 @@ class PgStore:
         self._do("INSERT INTO token (id, name, scopes, secret_sha256, created_at, expires_at, revoked_at) VALUES (%s,%s,%s,%s,%s,%s,%s)",
                  (row["id"], row["name"], row["scopes"], row["secret_sha256"], row["created_at"], row["expires_at"], row["revoked_at"]))
 
-    _TOK = "SELECT id, name, scopes, secret_sha256, created_at, expires_at, revoked_at FROM token"
+    _TOK = "SELECT id, name, scopes, secret_sha256, created_at, expires_at, revoked_at, prev_sha256, prev_valid_until FROM token"
 
     @staticmethod
     def _tok(r):
-        return dict(zip(("id", "name", "scopes", "secret_sha256", "created_at", "expires_at", "revoked_at"), r))
+        return dict(zip(("id", "name", "scopes", "secret_sha256", "created_at", "expires_at", "revoked_at", "prev_sha256",
+                         "prev_valid_until"), r))
 
     def get_token(self, token_id):
         r = self._one(self._TOK + " WHERE id=%s", (token_id,))
@@ -157,3 +158,17 @@ class PgStore:
 
     def revoke_token(self, token_id, at):
         self._do("UPDATE token SET revoked_at=%s WHERE id=%s", (at, token_id))
+
+    def set_rotated(self, token_id, secret_sha256, prev_sha256, prev_valid_until, expires_at):
+        self._do("UPDATE token SET secret_sha256=%s, prev_sha256=%s, prev_valid_until=%s, expires_at=%s WHERE id=%s",
+                 (secret_sha256, prev_sha256, prev_valid_until, expires_at, token_id))
+
+    def add_audit(self, at, token_id, action, endpoint, status):
+        self._do("INSERT INTO token_audit (at, token_id, action, endpoint, status) VALUES (%s,%s,%s,%s,%s)", (at, token_id, action, endpoint, status))
+
+    def audit_rows(self, failed_only, limit):
+        where = "WHERE action NOT IN ('create','rotate','revoke','call') OR status >= 400" if failed_only else ""
+        lim = "LIMIT %s" if limit else ""
+        rows = self._all(f"SELECT at, token_id, action, endpoint, status FROM (SELECT * FROM token_audit {where} ORDER BY seq DESC {lim}) t ORDER BY seq",
+                         (limit,) if limit else ())
+        return [tuple(r) for r in rows]

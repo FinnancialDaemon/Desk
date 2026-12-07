@@ -51,7 +51,7 @@ def test_intake_cannot_update_delete_or_touch_other_tables(roles):
     seed(c)
     for stmt in ("UPDATE submission SET state='approved'", "DELETE FROM submission", "SELECT * FROM run", "SELECT * FROM usage",
                  "SELECT * FROM processed", "INSERT INTO run (run_id, kind, started_at, profile_hash) VALUES (gen_random_uuid(),'real',now(),'x')",
-                 "UPDATE token SET revoked_at = now()", "INSERT INTO token (id,name,scopes,secret_sha256,created_at,expires_at) VALUES ('a','b.desk','{submit}','x',now(),now())"):
+                 "UPDATE token SET revoked_at = now()", "SELECT * FROM token_audit", "UPDATE token_audit SET status=1", "DELETE FROM token_audit", "INSERT INTO token (id,name,scopes,secret_sha256,created_at,expires_at) VALUES ('a','b.desk','{submit}','x',now(),now())"):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             as_role(c, intake, stmt)
 
@@ -82,3 +82,10 @@ def test_run_role_may_update_columns_insert_ledgers_but_never_delete(roles):
                  "UPDATE submission SET token_name='x'"):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             as_role(c, run, stmt)
+
+
+def test_intake_may_only_append_to_token_audit(roles):
+    c, intake, run = roles
+    as_role(c, intake, "INSERT INTO token_audit (at, token_id, action, endpoint, status) VALUES (now(),'a','call','GET /v1/health',200)")
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        as_role(c, run, "INSERT INTO token_audit (at, token_id, action) VALUES (now(),'a','x')")

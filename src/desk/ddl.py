@@ -34,7 +34,10 @@ SCHEMA = [
   mean_cost numeric(12,6), p95_cost numeric(12,6))""",
     """CREATE TABLE token (
   id text PRIMARY KEY, name text NOT NULL UNIQUE, scopes text[] NOT NULL, secret_sha256 text NOT NULL,
-  created_at timestamptz NOT NULL, expires_at timestamptz NOT NULL, revoked_at timestamptz)""",
+  created_at timestamptz NOT NULL, expires_at timestamptz NOT NULL, revoked_at timestamptz,
+  prev_sha256 text, prev_valid_until timestamptz)""",
+    """CREATE TABLE token_audit (
+  seq bigserial PRIMARY KEY, at timestamptz NOT NULL, token_id text, action text NOT NULL, endpoint text, status integer)""",
     "ALTER TABLE submission ENABLE ROW LEVEL SECURITY",
 ]
 
@@ -49,6 +52,8 @@ def grants(intake: str = "desk_intake", run: str = "desk_run") -> list[str]:
         f"CREATE POLICY run_all ON submission FOR ALL TO {r} USING (true) WITH CHECK (true)",
         f"GRANT SELECT, INSERT (submission_id, symbol, token_name, received_at) ON submission TO {i}",
         f"GRANT SELECT ON token TO {i}",
+        f"GRANT INSERT (at, token_id, action, endpoint, status) ON token_audit TO {i}",
+        f"GRANT USAGE ON SEQUENCE token_audit_seq_seq TO {i}",
         f"GRANT SELECT ON submission, run, usage, processed, dry_run_figures, token TO {r}",
         f"GRANT UPDATE (state, result, thesis_id, profile_hash, updated_at) ON submission TO {r}",
         f"GRANT INSERT ON run, usage, processed, dry_run_figures TO {r}",

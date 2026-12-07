@@ -1,6 +1,6 @@
 """`desk` command line (desk.md section 2.1; verb names are PROPOSED). Exit codes: 0 ok, 2 usage or configuration error, 4 refused
 (a gate, an unset owner number, no host), 5 an unexpected dependency failure. `main(argv, deps)` takes injected dependencies for tests.
-Not built: tokens rotate and audit."""
+"""
 from __future__ import annotations
 
 import argparse
@@ -61,6 +61,10 @@ def build(argv=None):
     c.add_argument("name"); c.add_argument("--ttl")
     tk.add_parser("list")
     tk.add_parser("revoke").add_argument("selector")
+    tr = tk.add_parser("rotate")
+    tr.add_argument("selector"); tr.add_argument("--grace")
+    ta = tk.add_parser("audit")
+    ta.add_argument("--failed", action="store_true"); ta.add_argument("--limit", type=int)
     sb = sub.add_parser("submissions").add_subparsers(dest="sub", required=True)
     sb.add_parser("list")
     sb.add_parser("show").add_argument("id")
@@ -138,6 +142,13 @@ def _dispatch(args, home: Path, deps, clock) -> int:
             print(token)                            # shown once; never stored
         elif args.sub == "list":
             _out(svc.list())
+        elif args.sub == "rotate":
+            _, token = svc.rotate(args.selector, args.grace)
+            print(token)                            # shown once; never stored
+            print("this is the only time the token is shown; the old secret ends after the grace", file=sys.stderr)
+        elif args.sub == "audit":
+            _out([{"at": at, "token_id": tid, "action": a, "endpoint": e, "status": st}
+                  for at, tid, a, e, st in svc.audit(args.failed, args.limit)])
         else:
             svc.revoke(args.selector)
         return 0

@@ -1,6 +1,7 @@
 """`ds_` tokens, scope `submit` only (desk.md sections 2 and 4). Token name is `<user>.desk`. Opaque bearer `ds_<id>_<secret>`;
 only the SHA-256 of the 256-bit secret is stored and it is compared in constant time. The secret is shown once, by `create`.
-`--ttl` is required (D19), at most 90 days. Not built: rotate and audit (the CLI verbs exist in the design)."""
+`--ttl` is required (D19), at most 90 days. `rotate` gives a new secret for the same id (the old one lives on for `--grace`, at most 1 day); every operation and every failed
+verification of a known id is audited (id, action, endpoint template, status; never a secret, a symbol or a submission id)."""
 from __future__ import annotations
 
 import hashlib
@@ -14,6 +15,7 @@ from .errors import DeskError
 PREFIX = "ds"
 SCOPES = frozenset({"submit"})
 MAX_TTL = timedelta(days=90)
+MAX_GRACE = timedelta(days=1)
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,28}\.desk\Z")       # '<user>.desk'; user at most 29 chars (multiuser.md)
 ID_RE = re.compile(r"^[0-9a-f]{16}\Z")
 SECRET_RE = re.compile(r"^[0-9a-f]{64}\Z")
@@ -64,7 +66,8 @@ class TokenService:
         now = self.clock.now().astimezone(timezone.utc)
         tid, secret = secrets.token_hex(8), secrets.token_hex(32)
         self.store.insert_token({"id": tid, "name": name, "scopes": ["submit"], "secret_sha256": _sha(secret), "created_at": now,
-                                 "expires_at": now + ttl, "revoked_at": None})
+                                 "expires_at": now + ttl, "revoked_at": None, "prev_sha256": None, "prev_valid_until": None})
+        self.store.add_audit(now, tid, "create", None, None)
         return tid, f"{PREFIX}_{tid}_{secret}"
 
     def verify(self, token, scope="submit") -> dict:
@@ -78,22 +81,64 @@ class TokenService:
         if row is None:
             hmac.compare_digest(digest, _DUMMY)
             raise AuthError("invalid token")
-        if not hmac.compare_digest(digest, row["secret_sha256"]):
-            raise AuthError("invalid token")
         now = self.clock.now().astimezone(timezone.utc)
+        ok = hmac.compare_digest(digest, row["secret_sha256"])
+        prev = row.get("prev_sha256")
+        if not ok and prev and row.get("prev_valid_until") and now < row["prev_valid_until"]:
+            ok = hmac.compare_digest(digest, prev)           # the old secret during a rotation grace
+        if not ok:
+            self._fail(now, tid, "bad_secret", 401, "invalid token")
         if row["revoked_at"] is not None:
-            raise AuthError("token revoked")
+            self._fail(now, tid, "revoked", 401, "token revoked")
         if now >= row["expires_at"]:
-            raise AuthError("token expired")
+            self._fail(now, tid, "expired", 401, "token expired")
         if scope not in row["scopes"]:
-            raise AuthError(f"missing scope: {scope}")
+            self._fail(now, tid, "denied_scope", 403, f"missing scope: {scope}")
         return row
+
+    def _fail(self, now, tid, action, status, message):
+        self._safe_audit(now, tid, action, None, status)
+        raise AuthError(message)
+
+    def _safe_audit(self, now, tid, action, endpoint, status):
+        try:
+            self.store.add_audit(now, tid, action, endpoint, status)
+        except Exception:        # an audit write must not turn a refusal or a call into a crash; the owner sees gaps with `tokens audit`
+            pass
+
+    def audit_call(self, token_id, endpoint: str, status: int) -> None:
+        self._safe_audit(self.clock.now().astimezone(timezone.utc), token_id, "call", endpoint, status)
 
     def revoke(self, selector: str) -> None:
         row = next((r for r in self.store.list_tokens() if selector in (r["id"], r["name"])), None)
         if row is None:
             raise AuthError("no such token")
         self.store.revoke_token(row["id"], self.clock.now())
+        self.store.add_audit(self.clock.now().astimezone(timezone.utc), row["id"], "revoke", None, None)
+
+    def rotate(self, selector: str, grace=None) -> tuple[str, str]:
+        """(id, new token string): a new secret, same id, scopes and lifetime (the expiry restarts from now). The old secret stays
+        valid for `grace` (none by default, at most one day). A revoked token is not revived. The string is shown once."""
+        row = next((r for r in self.store.list_tokens() if selector in (r["id"], r["name"])), None)
+        if row is None:
+            raise AuthError("no such token")
+        if row["revoked_at"] is not None:
+            raise AuthError("token is revoked")
+        g = timedelta(0) if grace is None else parse_ttl(grace)
+        if g > MAX_GRACE:
+            raise AuthError("grace too long: the maximum is 1 day")
+        now = self.clock.now().astimezone(timezone.utc)
+        secret = secrets.token_hex(32)
+        self.store.set_rotated(row["id"], _sha(secret), row["secret_sha256"] if g > timedelta(0) else None,
+                               now + g if g > timedelta(0) else None, now + (row["expires_at"] - row["created_at"]))
+        self.store.add_audit(now, row["id"], "rotate", None, None)
+        return row["id"], f"{PREFIX}_{row['id']}_{secret}"
+
+    def audit(self, failed_only: bool = False, limit: int | None = None) -> list:
+        """Rows (at, token_id, action, endpoint, status), oldest first; `failed_only`: refusals and statuses of 400 or more."""
+        if limit is not None and limit < 1:
+            raise AuthError("--limit must be 1 or more")
+        return self.store.audit_rows(failed_only, limit)
 
     def list(self) -> list[dict]:
         return [{k: v for k, v in r.items() if k != "secret_sha256"} for r in self.store.list_tokens()]

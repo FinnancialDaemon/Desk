@@ -8,6 +8,7 @@ class MemStore:
     def __init__(self):
         self.lock = threading.RLock()
         self.subs, self.runs, self.usage, self.proc, self.dry, self.tokens = {}, {}, [], {}, [], {}
+        self.audit = []
 
     def admit_submission(self, token_name, symbol, now, limit, window_start):
         with self.lock:
@@ -110,3 +111,13 @@ class MemStore:
 
     def revoke_token(self, token_id, at):
         self.tokens[token_id]["revoked_at"] = at
+
+    def set_rotated(self, token_id, secret_sha256, prev_sha256, prev_valid_until, expires_at):
+        self.tokens[token_id].update(secret_sha256=secret_sha256, prev_sha256=prev_sha256, prev_valid_until=prev_valid_until, expires_at=expires_at)
+
+    def add_audit(self, at, token_id, action, endpoint, status):
+        self.audit.append((at, token_id, action, endpoint, status))
+
+    def audit_rows(self, failed_only, limit):
+        rows = [r for r in self.audit if not failed_only or r[2] not in ("create", "rotate", "revoke", "call") or (r[4] or 0) >= 400]
+        return rows[-limit:] if limit else rows
