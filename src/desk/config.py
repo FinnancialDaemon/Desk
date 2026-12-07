@@ -26,9 +26,9 @@ def home(arg: str | None = None) -> Path:
 def dsn(h: Path, role: str) -> str:
     if role not in ROLES:
         raise ConfigError("unknown database role")
-    env = os.environ.get(f"DESK_PG_DSN_{role.upper()}")
+    env = (os.environ.get(f"DESK_PG_DSN_{role.upper()}") or "").strip()
     if env:
-        return env.strip()
+        return env
     if role == "intake":
         raise ConfigError("no connection string for role intake: set DESK_PG_DSN_INTAKE (an EnvironmentFile of the service unit)")
     f = Path(h) / "secrets" / f"pg_{role}.dsn"

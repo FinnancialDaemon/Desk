@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass, field
-from decimal import ROUND_UP, Decimal
+from decimal import ROUND_UP, Context, Decimal, DivisionByZero, InvalidOperation, Overflow, localcontext
 
 from . import bundle as B
 from . import gates, prompts
@@ -198,7 +198,12 @@ class RunJob:
         p_in, p_out = self.settings.price("in", vendor), self.settings.price("out", vendor)
         if p_in is None or p_out is None:
             return u
-        cost = ((Decimal(u.tokens_in) * p_in + Decimal(u.tokens_out) * p_out) / Decimal(1_000_000)).quantize(Decimal("0.000001"), rounding=ROUND_UP)
+        try:
+            with localcontext(Context(prec=400, rounding=ROUND_UP, traps=[InvalidOperation, DivisionByZero, Overflow])):
+                cost = (Decimal(u.tokens_in) * p_in + Decimal(u.tokens_out) * p_out) / Decimal(1_000_000)   # exact, then UP to 6 places
+                cost = cost.quantize(Decimal("0.000001"), rounding=ROUND_UP)
+        except ArithmeticError:
+            return Usage(u.tokens_in, u.tokens_out, None)          # a figure too large to price is unmetered
         return Usage(u.tokens_in, u.tokens_out, cost)
 
     def _analyst_draft(self, c, snap, meter, costs, n, feedback):

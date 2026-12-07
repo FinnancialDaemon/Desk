@@ -38,11 +38,21 @@ def is_int_name(name: str) -> bool:
     return name in INTS or (HOST_RE.match(name) is not None and name.endswith(".time_limit_seconds"))
 
 
-def _url_ok(v) -> bool:
-    if not isinstance(v, str) or any(c.isspace() for c in v):
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+BAD_ENV = re.compile(r"^(PATH|HOME|SHELL|IFS|LD_.*|DYLD_.*|PYTHON.*|DESK_.*)\Z", re.I)
+
+
+def _url_ok(v, https_unless_loopback: bool = False) -> bool:
+    if not isinstance(v, str) or not v.isprintable() or any(c.isspace() for c in v) or "@" in v:
         return False
-    u = urlsplit(v)
-    return u.scheme in ("http", "https") and bool(u.hostname) and not u.username and not u.password
+    try:
+        u = urlsplit(v)
+        port = u.port
+    except ValueError:
+        return False
+    if u.scheme not in ("http", "https") or not u.hostname or u.query or u.fragment or (port is not None and port < 1):
+        return False
+    return not (https_unless_loopback and u.scheme == "http" and u.hostname not in LOOPBACK)
 
 
 def _is_int(v):
@@ -89,20 +99,22 @@ class Settings:
             if not _is_int(value) or value < 1:
                 raise ConfigError(f"{name} must be an integer >= 1")
         elif field == "endpoint":
-            if not _url_ok(value):
-                raise ConfigError(f"{name} must be an http(s) URL without credentials")
+            if not _url_ok(value, True):
+                raise ConfigError(f"{name} must be an https URL (http only for loopback) without credentials, query or fragment")
         elif field == "command":
             try:
-                ok = isinstance(value, str) and bool(shlex.split(value))
+                argv = shlex.split(value) if isinstance(value, str) and "\0" not in value else []
+                ok = bool(argv) and bool(argv[0])
             except ValueError:
                 ok = False
             if not ok:
                 raise ConfigError(f"{name} must be a command line (executable first)")
         elif field in ("workdir", "credential_file"):
-            if not isinstance(value, str) or not value.startswith("/") or "\0" in value:
-                raise ConfigError(f"{name} must be an absolute path")
+            if (not isinstance(value, str) or not value.startswith("/") or "\0" in value or value.rstrip("/") == ""
+                    or ".." in value.split("/")):
+                raise ConfigError(f"{name} must be an absolute path (not the root, no ..)")
         elif field == "credential_env":
-            if not isinstance(value, str) or not ENV_RE.match(value):
+            if not isinstance(value, str) or not ENV_RE.match(value) or BAD_ENV.match(value):
                 raise ConfigError(f"{name} must be an environment variable name")
         elif not isinstance(value, str) or not MODEL_RE.match(value):
             raise ConfigError(f"{name} must be a model id")
@@ -135,8 +147,17 @@ class Settings:
 
     def price(self, direction: str, vendor: str) -> Decimal | None:
         """The owner's price in cost units per million tokens (direction 'in' or 'out'); None when unset (unmetered)."""
-        v = self.data.get(f"price_{direction}_per_mtok.{vendor}")
-        return Decimal(v) if v is not None else None
+        name = f"price_{direction}_per_mtok.{vendor}"
+        v = self.data.get(name)
+        if v is None:
+            return None
+        try:
+            d = Decimal(v) if isinstance(v, str) and DEC_RE.fullmatch(v) else None
+        except InvalidOperation:
+            d = None
+        if d is None or not d.is_finite() or d < 0:
+            raise ConfigError(f"{name} in the settings file is not a non-negative decimal")
+        return d
 
     def vendors(self) -> tuple[str, str]:
         for n in ("analyst_vendor", "counsel_vendor"):

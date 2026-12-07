@@ -269,6 +269,10 @@ def missing_keys(st) -> list[str]:
             else ("endpoint", "command", "workdir", "time_limit_seconds")
         if st.get(f"{role}_host") is not None:
             miss += [f"host.{role}.{f}" for f in need if st.get(f"host.{role}.{f}") is None]
+            if st.get(f"{role}_host") != "api":                        # an agent's credential needs both its file and its variable
+                f_, e_ = (st.get(f"host.{role}.credential_{x}") for x in ("file", "env"))
+                if (f_ is None) != (e_ is None):
+                    miss.append(f"host.{role}.credential_{'env' if e_ is None else 'file'}")
     miss += [f"feeder_url.{n}" for n in FEEDER_NAMES if st.get(f"feeder_url.{n}") is None]
     return miss
 
@@ -281,12 +285,19 @@ def from_settings(st) -> "RoleHosts":
     specs = []
     for role in ROLES:
         g = lambda f, role=role: st.get(f"host.{role}.{f}")
+        name = st.get(f"{role}_host")
+        if name == "api":                                              # an api role ignores fields that belong to an agent
+            specs.append(HostSpec(name=name, vendor=st.get(f"{role}_vendor"), endpoint=g("endpoint"), time_limit_seconds=g("time_limit_seconds"),
+                                  credential_file=Path(g("credential_file")), params=(("model", g("model")),)))
+            continue
+        try:
+            command = tuple(shlex.split(g("command")))
+        except ValueError:
+            raise ConfigError(f"host.{role}.command in the settings file is not a command line") from None
         specs.append(HostSpec(
-            name=st.get(f"{role}_host"), vendor=st.get(f"{role}_vendor"), endpoint=g("endpoint"),
-            command=tuple(shlex.split(g("command"))) if g("command") else None,
-            workdir=Path(g("workdir")) if g("workdir") else None, time_limit_seconds=g("time_limit_seconds"),
-            credential_file=Path(g("credential_file")) if g("credential_file") else None, credential_env=g("credential_env"),
-            params=(("model", g("model")),) if g("model") else ()))
+            name=name, vendor=st.get(f"{role}_vendor"), endpoint=g("endpoint"), command=command, workdir=Path(g("workdir")),
+            time_limit_seconds=g("time_limit_seconds"), credential_file=Path(g("credential_file")) if g("credential_file") else None,
+            credential_env=g("credential_env"), params=(("model", g("model")),) if g("model") else ()))
     return RoleHosts(*specs)
 
 

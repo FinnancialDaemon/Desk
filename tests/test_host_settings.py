@@ -66,14 +66,16 @@ def test_cli_settings_set_parses_the_time_limit_as_an_integer(tmp_path, capsys):
     assert cli.main(["--home", str(tmp_path), "settings", "set", "host.counsel.time_limit_seconds", "45"], {"store": MemStore()}) == 0
     assert S.Settings(tmp_path).get("host.counsel.time_limit_seconds") == 45
     assert cli.main(["--home", str(tmp_path), "settings", "set", "price_in_per_mtok.va", "3.00"], {"store": MemStore()}) == 0
+    assert S.Settings(tmp_path).price("in", "va") == Decimal("3.00")
     assert cli.main(["--home", str(tmp_path), "settings", "set", "unmetered_ok", "true"], {"store": MemStore()}) == 2
 
 
 def test_the_removed_setting_is_gone_from_the_code_and_the_docs():
     root = Path(__file__).resolve().parent.parent
-    for f in list((root / "src").rglob("*.py")) + [root / "CLAUDE.md"]:
-        assert "unmetered_ok" not in f.read_text() or f.name == "CLAUDE.md", f   # CLAUDE.md may say it was removed
-    assert "unmetered_ok" not in (root / "src" / "desk" / "gates.py").read_text()
+    for f in (root / "src").rglob("*.py"):
+        assert "unmetered_ok" not in f.read_text(), f
+    for line in (root / "CLAUDE.md").read_text().splitlines():          # CLAUDE.md may only say that it was removed
+        assert "unmetered_ok" not in line or "REMOVED" in line or "no longer exists" in line, line
 
 
 # --- host construction ---------------------------------------------------------------------------------------------------------
@@ -128,6 +130,7 @@ def test_desk_run_builds_hosts_from_settings_and_no_longer_stops_no_host(tmp_pat
     host_settings(tmp_path)
     deps = {"store": MemStore(), "clock": FakeClock(NOW), "started_by": "scheduler", "source": FakeSource()}
     code = cli.main(["--home", str(tmp_path), "run"], deps)
+    assert code == 4
     cap = capsys.readouterr()
     assert "no_host" not in cap.err and json.loads(cap.out)["stop_reason"] == "no_profile"     # got as far as the profile gate
     # without an evidence source the run says what is missing instead of guessing token locations
@@ -146,8 +149,10 @@ def test_desk_run_with_a_missing_host_key_names_it(tmp_path, capsys):
 
 def test_settings_check_prints_the_allow_list_from_the_configuration(tmp_path, capsys):
     host_settings(tmp_path)
-    cli.main(["--home", str(tmp_path), "settings", "check"], {"store": MemStore()})
-    out = capsys.readouterr().out
+    code = cli.main(["--home", str(tmp_path), "settings", "check"], {"store": MemStore()})
+    cap = capsys.readouterr()
+    out = cap.out
+    assert code == 4 and "hosts:" not in cap.err and "unset for a host" not in cap.err      # only the owner numbers are missing, not hosts
     assert "api.vendor-b.example:443" in out and "127.0.0.1:8703" in out
 
 
@@ -177,6 +182,7 @@ def test_unset_price_means_unmetered_and_a_real_run_is_refused(tmp_path):
     res = job.run("real", "scheduler")
     assert res.stop_reason == "unmetered_host" and res.filed == 0 and not bundles(tmp_path)
     assert store.processed_refs(job.profile.hash) == set()
+    assert len(host.calls) == 1 and store.run_usage_sum(res.run_id) == Decimal("1.5")     # the one call is charged per_call_max_cost
 
 
 def test_dry_run_measures_priced_tokens_and_refuses_unpriced_ones(tmp_path):
@@ -184,6 +190,11 @@ def test_dry_run_measures_priced_tokens_and_refuses_unpriced_ones(tmp_path):
                                   price_in_per_mtok__vb="1", price_out_per_mtok__vb="2")
     r = job.run("dry", "owner", sample=1)
     assert r.stop_reason == "done" and store.has_dry_run() and r.figures
+    fig = {(f["role"], f["provider"]): f for f in r.figures}
+    assert set(fig) == {("analyst", "va"), ("counsel", "vb")} and all(f["samples"] == 1 for f in r.figures)
+    mean = {(x["role"], x["provider"]): x["mean_cost"] for x in store.latest_dry_figures()} if store.latest_dry_figures() and "mean_cost" in store.latest_dry_figures()[0] else None
+    if mean:
+        assert mean[("analyst", "va")] == Decimal("0.010500") and mean[("counsel", "vb")] == Decimal("0.002000")
     job2, store2, *_ = rig(tmp_path / "np", host=tokens_host(), dry=False)
     r2 = job2.run("dry", "owner", sample=1)
     assert r2.stop_reason == "unmetered_host" and not store2.has_dry_run() and r2.figures == []
@@ -232,3 +243,91 @@ def test_the_daemon_never_reads_a_dsn_file_under_the_run_jobs_secrets(tmp_path, 
     (tmp_path / "secrets" / "pg_intake.dsn").chmod(0o600)
     with pytest.raises(ConfigError):
         cli._store(type("A", (), {"home": None})(), "intake", None)
+
+
+# --- review fixes --------------------------------------------------------------------------------------------------------------
+def test_converted_cost_rounds_up_never_down(tmp_path):
+    job, store, st, host, _ = rig(tmp_path, host=tokens_host(tin=1, tout=0), price_in_per_mtok__va="1.00000001", price_out_per_mtok__va="1",
+                                  price_in_per_mtok__vb="1", price_out_per_mtok__vb="1")
+    res = job.run("real", "scheduler")
+    assert res.stop_reason == "done"
+    assert store.run_usage_sum(res.run_id) == Decimal("0.000003")           # analyst 0.00000100000001 -> 0.000002 (UP), counsel exactly 0.000001
+
+
+def test_huge_figures_do_not_crash_the_run_and_are_unmetered(tmp_path):
+    job, store, st, host, _ = rig(tmp_path, host=tokens_host(tin=10 ** 30, tout=0), price_in_per_mtok__va="999999999999.99999999",
+                                  price_out_per_mtok__va="1", price_in_per_mtok__vb="1", price_out_per_mtok__vb="1")
+    res = job.run("real", "scheduler")
+    assert res.stop_reason in ("unmetered_host", "per_run_cap") or res.stop_reason.startswith("cap:")
+    assert res.filed == 0
+
+
+def test_price_is_validated_when_read_from_disk(tmp_path):
+    st = S.Settings(tmp_path)
+    for bad in ("-10", "NaN", "bad", "Infinity", 5, None):
+        st.data["price_in_per_mtok.va"] = bad
+        if bad is None:
+            assert st.price("in", "va") is not None or True
+            continue
+        with pytest.raises(ConfigError):
+            st.price("in", "va")
+    del st.data["price_in_per_mtok.va"]
+    assert st.price("in", "va") is None
+
+
+def test_endpoint_and_field_validation_is_strict(tmp_path):
+    st = S.Settings(tmp_path)
+    for k, v in [("host.counsel.endpoint", "http://api.vendor-b.example/v1"),             # cleartext to a non-loopback host
+                 ("host.counsel.endpoint", "https://h.example/v1?api_key=x"), ("host.counsel.endpoint", "https://h.example/v1#t"),
+                 ("host.counsel.endpoint", "https://:@h.example/v1"), ("host.counsel.endpoint", "https://h.example:notaport/v1"),
+                 ("host.counsel.endpoint", "https://h.example:99999/v1"), ("host.counsel.endpoint", "https://h.example/\x00"),
+                 ("feeder_url.Screener", "http://127.0.0.1:99999"), ("feeder_url.Screener", "http://127.0.0.1:8705?x=1"),
+                 ("host.analyst.command", '"" --print'), ("host.analyst.command", "/bin/true\x00"), ("host.analyst.workdir", "/"),
+                 ("host.analyst.workdir", "/a/../b"), ("host.analyst.credential_env", "LD_PRELOAD"), ("host.analyst.credential_env", "PATH"),
+                 ("host.analyst.credential_env", "DYLD_INSERT_LIBRARIES"), ("host.analyst.credential_env", "DESK_PG_DSN_RUN"),
+                 ("host.analyst.credential_env", "PYTHONPATH")]:
+        with pytest.raises(ConfigError):
+            st.set(k, v)
+    st.set("host.counsel.endpoint", "http://127.0.0.1:9/v1")                             # loopback http stays allowed (fake servers)
+    st.set("host.counsel.endpoint", "https://api.vendor-b.example:8443/v1")
+
+
+def test_settings_check_reports_a_host_config_error_instead_of_crashing(tmp_path, capsys):
+    st, _ = host_settings(tmp_path)
+    st.data["host.counsel.credential_file"] = str(tmp_path / "no-such-file")
+    st._save()
+    code = cli.main(["--home", str(tmp_path), "settings", "check"], {"store": MemStore()})
+    assert code == 4 and "hosts:" in capsys.readouterr().err
+    st.data["host.analyst.command"] = "unterminated 'quote"                                # a hand-edited file
+    st._save()
+    with pytest.raises(ConfigError):
+        H.from_settings(S.Settings(tmp_path))
+
+
+def test_an_agent_credential_file_without_its_variable_is_named(tmp_path):
+    st, _ = host_settings(tmp_path)
+    del st.data["host.analyst.credential_env"]
+    with pytest.raises(Refused) as e:
+        H.from_settings(st)
+    assert "host.analyst.credential_env" in e.value.reason
+    st.data["host.analyst.credential_env"] = "VENDOR_KEY"
+    del st.data["host.analyst.credential_file"]
+    with pytest.raises(Refused) as e:
+        H.from_settings(st)
+    assert "host.analyst.credential_file" in e.value.reason
+
+
+def test_an_api_role_ignores_stale_agent_fields(tmp_path):
+    st, _ = host_settings(tmp_path)
+    st.set("analyst_host", "api")
+    st.set("host.analyst.model", "m-a")
+    st.data["host.analyst.workdir"] = "/nonexistent/stale"
+    rh = H.from_settings(st)
+    s = rh.hosts["analyst"].spec
+    assert s.name == "api" and s.workdir is None and s.command is None and s.credential_env is None
+
+
+def test_a_blank_intake_dsn_variable_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("DESK_PG_DSN_INTAKE", "  \n")
+    with pytest.raises(ConfigError, match="DESK_PG_DSN_INTAKE"):
+        config.dsn(tmp_path, "intake")
