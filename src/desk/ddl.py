@@ -22,7 +22,7 @@ SCHEMA = [
     """CREATE TABLE run (
   run_id uuid PRIMARY KEY, kind text NOT NULL CHECK (kind IN ('real','dry')), started_at timestamptz NOT NULL,
   finished_at timestamptz, profile_hash text NOT NULL, complete boolean, stop_reason text,
-  candidates integer, filed integer, published integer)""",
+  candidates integer, filed integer, published integer, hosts jsonb)""",
     """CREATE TABLE usage (
   run_id uuid REFERENCES run, role text CHECK (role IN ('analyst','counsel')),
   pool text CHECK (pool IN ('system','submission')), provider text NOT NULL,

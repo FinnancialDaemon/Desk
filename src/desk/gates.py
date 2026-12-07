@@ -10,7 +10,7 @@ def check_real(settings, profile, store, host) -> None:
     settings.require_run()                      # missing_setting:<name>
     if not store.has_dry_run():
         raise Refused("no_dry_run", "no dry run exists: run `desk run --dry-run --sample N` at the shell first")
-    _vendors(settings)
+    _vendors(settings, host)
     _metering(settings, host)
 
 
@@ -19,15 +19,18 @@ def check_dry(settings, profile, host) -> None:
     and a host that reports usage are."""
     if profile is None:
         raise Refused("no_profile", "no active Validator profile")
-    _vendors(settings)
+    _vendors(settings, host)
     if not getattr(host, "reports_usage", False):
         raise Refused("unmetered_host", "a dry run needs a host that reports usage")
 
 
-def _vendors(settings):
+def _vendors(settings, host=None):
     a, b = settings.vendors()
     if a == b:
         raise Refused("same_vendor", "the Analyst and the Counsel must be different vendors (F2)")
+    hv = getattr(host, "vendors", None)
+    if hv is not None and tuple(hv()) != (a, b):
+        raise Refused("host_vendor_mismatch", "the configured hosts serve other vendors than analyst_vendor and counsel_vendor")
 
 
 def _metering(settings, host):

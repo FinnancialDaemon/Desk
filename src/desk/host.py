@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Protocol
 
+from .errors import DeskError
+
 
 @dataclass(frozen=True)
 class Usage:
@@ -27,3 +29,14 @@ class AgentHost(Protocol):
     reports_usage: bool
 
     def run_session(self, role: str, vendor: str, prompt: str, tools) -> HostResult: ...
+
+
+class HostStop(DeskError):
+    """The host stops the run cleanly: `rate_limited` (never retried), `host_timeout`, `host_failed`, `unmetered_host`. The candidate in
+    progress is abandoned and stays pending, like a cap stop; `stop_reason` is what the run record stores. Messages never hold model text,
+    host output or a credential."""
+    code = "host_stop"
+
+    def __init__(self, stop_reason: str, reason: str = ""):
+        super().__init__(reason or stop_reason)
+        self.stop_reason = stop_reason

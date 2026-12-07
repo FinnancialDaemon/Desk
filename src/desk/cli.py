@@ -126,13 +126,21 @@ def _dispatch(args, home: Path, deps, clock) -> int:
             else:
                 st.set(args.name, v)
         else:
+            host_problems = []
+            hosts = deps.get("hosts")
+            if hosts is not None:                              # D45: generated from the configuration, shown here
+                try:
+                    _out({"network_allow_list": hosts.allow_list(deps.get("feeders") or {})})
+                except Refused as e:
+                    print("allow-list: " + e.reason, file=sys.stderr)
+                    host_problems.append(e.reason)
             problems = admission.check(st, _store(args, "owner", deps), _store(args, "owner", deps).count_submit_tokens())
             for p in problems:
                 print("admission: " + p, file=sys.stderr)
             miss = st.missing_for_run()
             if miss:
                 print("unset for a run: " + ", ".join(miss), file=sys.stderr)
-            return 4 if problems or miss else 0
+            return 4 if problems or miss or host_problems else 0
         return 0
     if cmd == "tokens":
         store = _store(args, "owner", deps)
@@ -221,7 +229,7 @@ def _run(args, home, deps, clock) -> int:
         raise Refused("dry_run_owner_only", "a dry run is started only by the owner at the shell")
     host, source = deps.get("host"), deps.get("source")
     if host is None or source is None:
-        raise Refused("no_host", "no agent host or evidence reader is installed: the real adapters are not built in this version")
+        raise Refused("no_host", "no agent host or evidence reader is configured: the adapters exist (api, claude, agy, opencode, hermes) but the settings that choose a host per role are not defined yet (open question to the owner)")
     store = _store(args, "run", deps)
     st = S.Settings(home)
     job = RunJob(store, st, source, host, clock, Outbox(home), P.active(home), instance_id=args.instance)

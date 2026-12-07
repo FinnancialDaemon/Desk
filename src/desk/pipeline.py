@@ -20,7 +20,8 @@ from . import gates, prompts
 from . import snapshot as SN
 from . import validator as V
 from .draft import DraftError, check_verdict, parse_json_object
-from .errors import DeskError, FeederError, NotFound, Refused
+from .errors import ConfigError, DeskError, FeederError, NotFound, Refused
+from .host import HostStop
 from .meter import CapStop, Meter
 
 log = logging.getLogger("desk")
@@ -65,6 +66,16 @@ class RunJob:
         ph = self.profile.hash if self.profile else "none"
         self.store.insert_run(run_id, kind, self.clock.now(), ph)
         res = RunResult(run_id, kind, "done", True)
+        self.kind = kind
+        describe = getattr(self.host, "describe", None)
+        try:
+            if describe is not None:                                  # which host and which working-directory hash made this run
+                self.store.set_run_hosts(run_id, describe())
+        except Refused as e:
+            return self._finish(res, e.stop_reason, False)
+        except ConfigError as e:
+            log.warning("run %s: host configuration refused: %s", run_id, e.reason)
+            return self._finish(res, "host_config", False)
         try:
             if kind == "real":
                 gates.check_real(self.settings, self.profile, self.store, self.host)
@@ -82,11 +93,11 @@ class RunJob:
         try:
             for c in cands:
                 self._process(c, kind, run_id, meter, res, costs)
-        except CapStop as e:
+        except (CapStop, HostStop) as e:
             res.stop_reason = e.stop_reason
         except FeederError:
             res.complete, res.stop_reason = False, "feeder_unavailable"
-        if kind == "dry":
+        if kind == "dry" and res.stop_reason == "done":
             self._dry_figures(run_id, costs, res)
         log.info("run %s kind=%s candidates=%d filed=%d stop=%s", run_id, kind, res.candidates, res.filed, res.stop_reason)
         return self._finish(res, res.stop_reason, res.complete)
@@ -140,7 +151,7 @@ class RunJob:
             raise
         try:
             outcome = self._analyse(c, snap, meter, costs)
-        except (CapStop, FeederError):
+        except (CapStop, HostStop, FeederError):
             self._restore(c, real)
             raise
         res.outcomes[c.ref] = outcome["state"]
@@ -165,6 +176,15 @@ class RunJob:
         meter.check(c.pool, vendor)
         from .toolkit import Toolkit
         result = self.host.run_session(role, vendor, prompt, Toolkit(self.source))
+        u = result.usage
+        if u is None or None in (u.tokens_in, u.tokens_out, u.cost):
+            # a dry run must measure every call; a real run charges one unreadable figure the per-call maximum (desk.md) unless the host
+            # itself now says it cannot report usage and the owner has not recorded unmetered_ok
+            real_ok = self.kind == "real" and (getattr(self.host, "reports_usage", False) or self.settings.get("unmetered_ok") is True)
+            if not real_ok:
+                if self.kind == "real":
+                    meter.record(role, c.pool, vendor, c.ref, None)     # the call happened: charged the per-call maximum, never zero
+                raise HostStop("unmetered_host", "the host did not report tokens and cost for a call: not a measured run (no price table is invented)")
         cost = meter.record(role, c.pool, vendor, c.ref, result.usage)
         key = (c.pool, vendor, role)
         costs.setdefault(c.ref, {}).setdefault(key, Decimal(0))

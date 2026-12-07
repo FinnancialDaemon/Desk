@@ -47,7 +47,10 @@ class MemStore:
 
     def insert_run(self, run_id, kind, started_at, profile_hash):
         self.runs[run_id] = {"run_id": run_id, "kind": kind, "started_at": started_at, "finished_at": None, "profile_hash": profile_hash,
-                             "complete": None, "stop_reason": None, "candidates": None, "filed": None, "published": None}
+                             "complete": None, "stop_reason": None, "candidates": None, "filed": None, "published": None, "hosts": None}
+
+    def set_run_hosts(self, run_id, hosts):
+        self.runs[run_id]["hosts"] = hosts
 
     def finish_run(self, run_id, finished_at, complete, stop_reason, candidates, filed, published):
         self.runs[run_id].update(finished_at=finished_at, complete=complete, stop_reason=stop_reason, candidates=candidates, filed=filed, published=published)
@@ -60,7 +63,7 @@ class MemStore:
         return [dict(r) for r in sorted(self.runs.values(), key=lambda r: r["started_at"], reverse=True)[:limit]]
 
     def has_dry_run(self):
-        return any(r["kind"] == "dry" for r in self.runs.values())
+        return any(r["kind"] == "dry" and r["stop_reason"] == "done" for r in self.runs.values())
 
     def add_usage(self, run_id, role, pool, provider, candidate_ref, tokens_in, tokens_out, cost, at):
         self.usage.append({"run_id": run_id, "role": role, "pool": pool, "provider": provider, "candidate_ref": candidate_ref,

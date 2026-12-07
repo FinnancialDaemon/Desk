@@ -58,6 +58,11 @@ def test_runs_usage_processed_dry(store):
     assert store.usage_sum("system", "vb", T0 + timedelta(days=2)) == 0
     assert store.run_usage_sum(rid) == Decimal("1.75")
     store.add_dry_figure(rid, "system", "va", "analyst", 3, Decimal("1"), Decimal("2"))
+    store.finish_run(rid, T0, True, "unmetered_host", 3, 0, 0)
+    assert not store.has_dry_run()                       # a refused or stopped dry run is not a dry run
+    hosts = {"analyst": {"host": "claude", "kind": "agent", "vendor": "va", "workdir_hash": "ab" * 32}}
+    store.set_run_hosts(rid, hosts)
+    assert store.get_run(rid)["hosts"] == hosts
     store.finish_run(rid, T0, True, "done", 3, 0, 0)
     assert store.has_dry_run() and store.get_run(rid)["stop_reason"] == "done"
     assert store.latest_dry_figures()[0]["p95_cost"] == Decimal("2")

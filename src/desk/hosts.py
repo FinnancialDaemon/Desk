@@ -1,0 +1,280 @@
+"""Host adapters (design 4.6 S12 "Hosts", D45): `api` (one HTTPS call to an OpenAI-style chat endpoint with the owner's token) and the
+agent CLIs `claude`, `agy`, `opencode`, `hermes` (the owner's command, run in a configured working directory, prompt on stdin).
+
+What each adapter guarantees, and nothing else:
+- usage: tokens in, tokens out and cost as the HOST reports them; a reply with any of the three missing returns `usage=None` and flips
+  `reports_usage` to False (the pipeline then refuses a measured dry run and a real run, and says so). No price table exists: a host that
+  reports tokens but no cost is unmetered. Format read: ONE envelope, a JSON object with `result`|`text`|`response`|`output` and
+  `usage.{input_tokens|prompt_tokens, output_tokens|completion_tokens}` and `total_cost_usd`|`usage.cost`|`cost`. NOT verified against any
+  real CLI; the command line (flags that make a CLI print it) is the owner's configuration.
+- `rate_limited` (HTTP 429, or the host's own words with a failing reply) raises HostStop once: no retry here or anywhere.
+- the model session never sees a credential in argv or prompt; an agent child gets an allow-listed environment (+HOME) and, if configured,
+  exactly one credential variable; the working directory may not hold the credential or any symbolic link.
+- the working-directory hash covers every file (skills, MCP config, system prompt), the command and the parameters, and goes into the run record.
+Nothing is defaulted: a missing endpoint, command, working directory, time limit, credential file or model is refused by name.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import signal
+import subprocess
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+from .creds import load_credential, scrub, tool_env
+from .errors import ConfigError, Refused
+from .host import HostResult, HostStop, Usage
+
+NAMES = ("api", "claude", "agy", "opencode", "hermes")
+AGENTS = NAMES[1:]
+ROLES = ("analyst", "counsel")
+FEEDER_NAMES = ("DataFeeder", "NewsFeeder", "Screener", "Registrar-Hub")
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+RATE_RE = re.compile(r"rate[_ -]?limit|too many requests|\b429\b", re.I)
+TEXT_KEYS = ("result", "text", "response", "output")
+MAX_OUT = 1_000_000
+
+
+@dataclass(frozen=True)
+class HostSpec:
+    name: str                                    # api | claude | agy | opencode | hermes
+    vendor: str                                  # the vendor id the settings use (analyst_vendor / counsel_vendor)
+    endpoint: str | None = None                  # the vendor endpoint URL (allow-list); for api the chat endpoint itself
+    command: tuple | None = None                 # agent: argv (executable first)
+    workdir: Path | None = None                  # agent: skills, MCP config, system prompt live here
+    time_limit_seconds: int | None = None
+    credential_file: Path | None = None          # mode 600, the Desk OS user's
+    credential_env: str | None = None            # agent: the one variable the child gets the credential in (optional)
+    params: tuple = ()                           # ((key, value), ...): sent in the api body; hashed for an agent
+
+
+def _need(spec: HostSpec, *fields):
+    miss = [f for f in fields if getattr(spec, f) in (None, (), "") and not (f == "params")]
+    if miss:
+        raise Refused(f"missing_setting:host.{spec.name}.{miss[0]}", f"host {spec.name} ({spec.vendor}): unset {', '.join(miss)} (the owner's configuration; no default)")
+
+
+def _endpoint_hostport(url: str) -> str:
+    u = urllib.parse.urlsplit(url)
+    if u.scheme not in ("https", "http") or not u.hostname:
+        raise ConfigError("a host endpoint must be an http(s) URL")
+    if u.scheme == "http" and u.hostname not in LOOPBACK:
+        raise ConfigError("a host endpoint must be https (http only for loopback)")
+    return f"{u.hostname}:{u.port or (443 if u.scheme == 'https' else 80)}"
+
+
+# --- working directory hash ----------------------------------------------------------------------------------------------------
+def workdir_hash(spec: HostSpec) -> str:
+    """sha256 over every file of the working directory (path and content), the command and the parameters. Symbolic links are refused:
+    the hash could not vouch for what they point to."""
+    wd = Path(spec.workdir) if spec.workdir else None
+    if wd is None or not wd.is_dir():
+        raise ConfigError("the host working directory does not exist")
+    files = []
+    for root, dirs, names in os.walk(wd, followlinks=False):
+        for n in sorted(dirs + names):
+            if (Path(root) / n).is_symlink():
+                raise ConfigError("the host working directory holds a symbolic link")
+        dirs.sort()
+        for n in sorted(names):
+            p = Path(root) / n
+            files.append([p.relative_to(wd).as_posix(), hashlib.sha256(p.read_bytes()).hexdigest()])
+    doc = {"host": spec.name, "files": sorted(files), "command": list(spec.command or ()), "params": [[str(k), str(v)] for k, v in spec.params]}
+    return hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+# --- usage envelope ------------------------------------------------------------------------------------------------------------
+def _dec(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        return Decimal(str(v))
+    except InvalidOperation:
+        return None
+
+
+def _int(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+def parse_envelope(raw: str) -> tuple[str, Usage | None, bool]:
+    """(text, usage, is_error). Not JSON, or JSON without usable usage, gives usage None."""
+    try:
+        obj = json.loads(raw, parse_float=Decimal)
+    except ValueError:
+        return raw, None, False
+    if not isinstance(obj, dict):
+        return raw, None, False
+    text = next((obj[k] for k in TEXT_KEYS if isinstance(obj.get(k), str)), "")
+    u = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
+    tin = _int(u.get("input_tokens", u.get("prompt_tokens")))
+    tout = _int(u.get("output_tokens", u.get("completion_tokens")))
+    cost = _dec(obj.get("total_cost_usd", u.get("cost", obj.get("cost"))))
+    usage = Usage(tin, tout, cost) if (tin is not None or tout is not None or cost is not None) else None
+    return text, usage, bool(obj.get("is_error"))
+
+
+def _complete(u: Usage | None) -> bool:
+    return u is not None and u.tokens_in is not None and u.tokens_out is not None and u.cost is not None
+
+
+def _stop_text(secret: str | None, text: str) -> str:
+    return scrub(text, secret or "")[:200]
+
+
+# --- adapters ------------------------------------------------------------------------------------------------------------------
+class _Base:
+    def __init__(self, spec: HostSpec):
+        self.spec, self.reports_usage = spec, True
+        self._secret = None
+        self.credential = None
+        if spec.credential_file is not None:
+            self.credential = load_credential(Path(spec.credential_file))
+            self._secret = self.credential.reveal()
+
+    def describe(self) -> dict:
+        s = self.spec
+        return {"host": s.name, "kind": "api" if s.name == "api" else "agent", "vendor": s.vendor,
+                "workdir_hash": workdir_hash(s) if s.name != "api" else None}
+
+
+class AgentHost(_Base):
+    def __init__(self, spec: HostSpec):
+        super().__init__(spec)
+        wd = Path(spec.workdir)
+        if not wd.is_dir():
+            raise ConfigError("the host working directory does not exist")
+        workdir_hash(spec)                                           # refuses links
+        if self._secret:
+            for p in wd.rglob("*"):
+                if p.is_file() and self._secret.encode() in p.read_bytes():
+                    raise ConfigError("the host working directory holds the credential (R12)")
+        self._exe = tuple(spec.command)
+
+    def _env(self) -> dict:
+        env = tool_env(os.environ)
+        if os.environ.get("HOME"):
+            env["HOME"] = os.environ["HOME"]
+        if self.credential is not None and self.spec.credential_env:
+            env[self.spec.credential_env] = self._secret
+        return env
+
+    def run_session(self, role: str, vendor: str, prompt: str, tools) -> HostResult:
+        s = self.spec
+        try:
+            p = subprocess.Popen(list(self._exe), cwd=str(s.workdir), env=self._env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
+        except OSError:
+            raise HostStop("host_failed", f"host {s.name}: the command could not be started") from None
+        try:
+            out, err = p.communicate(prompt, timeout=s.time_limit_seconds)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            p.communicate()
+            raise HostStop("host_timeout", f"host {s.name} exceeded its time limit") from None
+        out, err = out[:MAX_OUT], err[:MAX_OUT]
+        text, usage, is_error = parse_envelope(out.strip())
+        if p.returncode != 0 or is_error:
+            if RATE_RE.search(out + "\n" + err):
+                raise HostStop("rate_limited", f"host {s.name} answered rate_limited; the run stops, nothing is retried")
+            raise HostStop("host_failed", f"host {s.name} failed (exit {p.returncode})")
+        if not _complete(usage):
+            self.reports_usage = False
+        return HostResult(text, usage)
+
+
+class ApiHost(_Base):
+    def __init__(self, spec: HostSpec):
+        super().__init__(spec)
+        self.params = {str(k): str(v) for k, v in spec.params}
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))      # direct to the allow-listed endpoint
+
+    def run_session(self, role: str, vendor: str, prompt: str, tools) -> HostResult:
+        s = self.spec
+        body = json.dumps({**self.params, "messages": [{"role": "user", "content": prompt}]}).encode()
+        req = urllib.request.Request(s.endpoint, data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + self._secret})
+        try:
+            with self._opener.open(req, timeout=s.time_limit_seconds) as r:
+                raw = r.read(MAX_OUT).decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            e.close()
+            if e.code == 429:
+                raise HostStop("rate_limited", f"host api ({s.vendor}) answered 429 rate_limited; the run stops, nothing is retried") from None
+            raise HostStop("host_failed", f"host api ({s.vendor}) answered HTTP {e.code}") from None
+        except TimeoutError:
+            raise HostStop("host_timeout", "host api exceeded its time limit") from None
+        except (urllib.error.URLError, OSError):
+            raise HostStop("host_failed", f"host api ({s.vendor}) is unreachable") from None
+        try:
+            obj = json.loads(raw, parse_float=Decimal)
+            text = obj["choices"][0]["message"]["content"]
+            if not isinstance(text, str):
+                raise TypeError
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise HostStop("host_failed", "host api returned a reply of an unknown shape") from None
+        u = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
+        usage = Usage(_int(u.get("prompt_tokens", u.get("input_tokens"))), _int(u.get("completion_tokens", u.get("output_tokens"))), _dec(u.get("cost"))) \
+            if u else None
+        if not _complete(usage):
+            self.reports_usage = False
+        return HostResult(text, usage)
+
+
+def build_host(spec: HostSpec):
+    if spec.name not in NAMES:
+        raise ConfigError(f"unknown host {spec.name!r}; one of {', '.join(NAMES)}")
+    if spec.name == "api":
+        _need(spec, "endpoint", "credential_file", "time_limit_seconds")
+        if not dict(spec.params).get("model"):
+            raise Refused("missing_setting:host.api.model", "host api: the model parameter is unset (the owner's configuration; no default)")
+        _endpoint_hostport(spec.endpoint)
+        return ApiHost(spec)
+    _need(spec, "endpoint", "command", "workdir", "time_limit_seconds")
+    _endpoint_hostport(spec.endpoint)
+    return AgentHost(spec)
+
+
+# --- one host per role ---------------------------------------------------------------------------------------------------------
+class RoleHosts:
+    """The AgentHost the run job uses: dispatches by role, refuses equal vendors, and describes itself for the run record."""
+
+    def __init__(self, analyst, counsel):
+        specs = [x if isinstance(x, HostSpec) else x.spec for x in (analyst, counsel)]
+        if specs[0].vendor == specs[1].vendor:
+            raise Refused("same_vendor", "the Analyst and the Counsel must be different vendors (F2)")
+        self.hosts = {r: (build_host(x) if isinstance(x, HostSpec) else x) for r, x in zip(ROLES, (analyst, counsel))}
+
+    @property
+    def reports_usage(self) -> bool:
+        return all(h.reports_usage for h in self.hosts.values())
+
+    def vendors(self) -> tuple[str, str]:
+        return self.hosts["analyst"].spec.vendor, self.hosts["counsel"].spec.vendor
+
+    def run_session(self, role: str, vendor: str, prompt: str, tools) -> HostResult:
+        h = self.hosts[role]
+        if vendor != h.spec.vendor:
+            raise Refused("host_vendor_mismatch", f"the {role} host serves vendor {h.spec.vendor}, settings say {vendor}")
+        return h.run_session(role, vendor, prompt, tools)
+
+    def describe(self) -> dict:
+        return {r: h.describe() for r, h in self.hosts.items()}
+
+    def allow_list(self, feeders: dict) -> list[str]:
+        """The run job's network allow-list (host:port): the four Server services and each configured host's vendor endpoint."""
+        miss = [n for n in FEEDER_NAMES if not feeders.get(n)]
+        if miss:
+            raise Refused(f"missing_setting:feeder_url.{miss[0]}", f"unset: {', '.join(miss)} (the Server service URLs the run job may reach)")
+        urls = [feeders[n] for n in FEEDER_NAMES] + [h.spec.endpoint for h in self.hosts.values()]
+        return sorted({_endpoint_hostport(u) for u in urls})

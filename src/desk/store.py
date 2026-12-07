@@ -89,21 +89,25 @@ class PgStore:
     def insert_run(self, run_id, kind, started_at, profile_hash):
         self._do("INSERT INTO run (run_id, kind, started_at, profile_hash) VALUES (%s,%s,%s,%s)", (uuid.UUID(run_id), kind, started_at, profile_hash))
 
+    def set_run_hosts(self, run_id, hosts):
+        from psycopg.types.json import Jsonb
+        self._do("UPDATE run SET hosts=%s WHERE run_id=%s", (Jsonb(hosts), uuid.UUID(run_id)))
+
     def finish_run(self, run_id, finished_at, complete, stop_reason, candidates, filed, published):
         self._do("UPDATE run SET finished_at=%s, complete=%s, stop_reason=%s, candidates=%s, filed=%s, published=%s WHERE run_id=%s",
                  (finished_at, complete, stop_reason, candidates, filed, published, uuid.UUID(run_id)))
 
     def get_run(self, run_id):
-        r = self._one("SELECT run_id, kind, started_at, finished_at, profile_hash, complete, stop_reason, candidates, filed, published FROM run WHERE run_id=%s",
+        r = self._one("SELECT run_id, kind, started_at, finished_at, profile_hash, complete, stop_reason, candidates, filed, published, hosts FROM run WHERE run_id=%s",
                       (uuid.UUID(run_id),))
         return None if r is None else dict(zip(("run_id", "kind", "started_at", "finished_at", "profile_hash", "complete", "stop_reason",
-                                                "candidates", "filed", "published"), (str(r[0]), *r[1:])))
+                                                "candidates", "filed", "published", "hosts"), (str(r[0]), *r[1:])))
 
     def list_runs(self, limit=50):
         return [self.get_run(str(r[0])) for r in self._all("SELECT run_id FROM run ORDER BY started_at DESC LIMIT %s", (limit,))]
 
     def has_dry_run(self):
-        return self._one("SELECT 1 FROM run WHERE kind='dry' LIMIT 1") is not None
+        return self._one("SELECT 1 FROM run WHERE kind='dry' AND stop_reason='done' LIMIT 1") is not None
 
     def add_usage(self, run_id, role, pool, provider, candidate_ref, tokens_in, tokens_out, cost, at):
         self._do("INSERT INTO usage (run_id, role, pool, provider, candidate_ref, tokens_in, tokens_out, cost, at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
