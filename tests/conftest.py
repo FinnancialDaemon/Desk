@@ -15,3 +15,10 @@ def no_network(monkeypatch):
         return real(self, address, *a, **k)
 
     monkeypatch.setattr(socket.socket, "connect", guard)
+
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from pgfix import pgschema  # noqa: E402,F401  (fixture)
