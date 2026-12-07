@@ -1,7 +1,8 @@
 """Runs INSIDE the Registrar venv (read-only use of the Registrar repo): rebuilds the Hub TEST database from empty, then ingests every
 bundle file in <desk dir>/outbox with Registrar-Hub's own ingest and prints a JSON report. Usage:
   Registrar/.venv/bin/python tests/hub_e2e_driver.py <registrar repo> <pg.env file> <desk dir>
-Only the DSNs REGISTRAR_TEST_HUB_OWNER_DSN and REGISTRAR_TEST_HUB_APP_DSN from the env file are used."""
+Only REGISTRAR_TEST_HUB_OWNER_DSN and the ingest role REGISTRAR_TEST_HUB_FILER_DSN (Hub role-level custody; falls back to
+..._APP_DSN for an older Registrar) from the env file are used."""
 import json
 import sys
 from pathlib import Path
@@ -9,7 +10,8 @@ from pathlib import Path
 repo, envfile, desk = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 sys.path[:0] = [str(repo / "src"), str(repo / "tests" / "registrar")]
 dsn = dict(l.strip().split("=", 1) for l in envfile.read_text().splitlines() if "=" in l)
-owner, app = dsn["REGISTRAR_TEST_HUB_OWNER_DSN"], dsn["REGISTRAR_TEST_HUB_APP_DSN"]
+owner = dsn["REGISTRAR_TEST_HUB_OWNER_DSN"]
+app = dsn.get("REGISTRAR_TEST_HUB_FILER_DSN") or dsn["REGISTRAR_TEST_HUB_APP_DSN"]
 assert owner.rstrip("/").endswith("registrar_hub_test"), "refusing to touch any database but registrar_hub_test"
 
 import psycopg  # noqa: E402
