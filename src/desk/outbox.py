@@ -4,6 +4,7 @@ an existing name is never replaced), mode 440. Receipts are written by the Hub's
 rewrites a bundle. Desk and Hub exchange only these files."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import uuid
@@ -41,13 +42,22 @@ class Outbox:
         return sorted(p for p in self.dir.glob("*.bundle.json") if NAME_RE.match(p.name)) if self.dir.exists() else []
 
     def receipt(self, bundle_sha256: str) -> str | None:
+        """The receipt's result word. The Hub writes canonical JSON {bundle_sha256, result, at, file}; a plain `<word>` file is accepted too."""
         f = self.receipts / f"{bundle_sha256}.receipt"
-        return f.read_text().split()[0] if f.exists() and f.read_text().split() else None
+        if not f.exists():
+            return None
+        text = f.read_text().strip()
+        if text.startswith("{"):
+            try:
+                r = json.loads(text).get("result")
+            except ValueError:
+                return None
+            return r if isinstance(r, str) and r else None
+        return text.split()[0] if text else None
 
     def status(self, path: Path) -> str:
         """'pending' (no receipt), or the receipt's word."""
         data = path.read_bytes()
-        import json
         try:
             sha = json.loads(data)["envelope"]["bundle_sha256"]
         except (ValueError, KeyError, TypeError):
@@ -59,7 +69,6 @@ class Outbox:
 
     def reconcile(self, store) -> int:
         """Record a Hub rejection in `processed` as `bundle:<sha>` (insert-only; the Desk never re-files the same bundle). Returns the count."""
-        import json
         n = 0
         for p in self.bundles():
             st = self.status(p)

@@ -87,3 +87,13 @@ def test_stray_files_in_the_outbox_are_ignored(tmp_path):
     (ob.dir / "notes.txt").write_text("x")
     (ob.dir / "x.bundle.json").write_text("{}")
     assert ob.bundles() == []
+
+
+def test_receipt_in_the_hubs_json_form_is_read(tmp_path):
+    ob = Outbox(tmp_path)
+    p, sha = ob.write(RID, 1, make(), "desk")
+    ob.receipts.mkdir()
+    (ob.receipts / f"{sha}.receipt").write_text(json.dumps({"bundle_sha256": sha, "result": "rejected:late_filing", "at": "x", "file": p.name}) + "\n")
+    assert ob.status(p) == "rejected:late_filing"
+    (ob.receipts / f"{sha}.receipt").write_text("{broken")
+    assert ob.status(p) == "pending"
