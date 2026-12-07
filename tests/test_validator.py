@@ -138,4 +138,4 @@ def test_validator_does_not_mutate_its_input_and_details_are_numeric_only():
 def test_derived_uses_decimal_not_float():
     d = draft(entry_price="33.33", entry_zone={"low": "33", "high": "34"}, stop_price="30", target_price="40", time_stop_date="2026-03-11")
     out = V.derive(d["plan"], SNAP, SNAP.plan_date)
-    assert out["risk_reward"] == "2.003003" and out["max_risk_pct"] == "9.000900"
+    assert out["risk_reward"] == "2.003003" and out["max_risk_pct"] == "9.990999"
