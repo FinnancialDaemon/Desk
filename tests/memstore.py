@@ -121,3 +121,11 @@ class MemStore:
     def audit_rows(self, failed_only, limit):
         rows = [r for r in self.audit if not failed_only or r[2] not in ("create", "rotate", "revoke", "call") or (r[4] or 0) >= 400]
         return rows[-limit:] if limit else rows
+
+    def prune_submissions(self, before, states, dry_run=False):
+        with self.lock:
+            ids = [k for k, v in self.subs.items() if v["received_at"] < before and v["state"] in states]
+            if not dry_run:
+                for k in ids:
+                    del self.subs[k]
+            return len(ids)

@@ -79,6 +79,12 @@ class PgStore:
         rows = self._all("SELECT submission_id, token_name, symbol, state, received_at FROM submission ORDER BY received_at DESC LIMIT %s", (limit,))
         return [{"submission_id": str(a), "token_name": b, "symbol": c, "state": d, "received_at": e} for a, b, c, d, e in rows]
 
+    def prune_submissions(self, before, states, dry_run=False):
+        with self._conn() as c:
+            if dry_run:
+                return c.execute("SELECT count(*) FROM submission WHERE received_at < %s AND state = ANY(%s)", (before, list(states))).fetchone()[0]
+            return c.execute("DELETE FROM submission WHERE received_at < %s AND state = ANY(%s)", (before, list(states))).rowcount
+
     # runs, usage ------------------------------------------------------------------------------------------------------------
     def insert_run(self, run_id, kind, started_at, profile_hash):
         self._do("INSERT INTO run (run_id, kind, started_at, profile_hash) VALUES (%s,%s,%s,%s)", (uuid.UUID(run_id), kind, started_at, profile_hash))

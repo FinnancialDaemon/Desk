@@ -9,7 +9,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import admission, config, daemon, intake, profile as P, settings as S, tokens as T
+from . import admission, config, daemon, intake, retention, profile as P, settings as S, tokens as T
 from .clock import SystemClock
 from .errors import ConfigError, DeskError, Refused
 
@@ -68,6 +68,7 @@ def build(argv=None):
     sb = sub.add_parser("submissions").add_subparsers(dest="sub", required=True)
     sb.add_parser("list")
     sb.add_parser("show").add_argument("id")
+    sb.add_parser("prune").add_argument("--dry-run", action="store_true")
     rn = sub.add_parser("runs").add_subparsers(dest="sub", required=True)
     rn.add_parser("list")
     rn.add_parser("show").add_argument("id")
@@ -157,6 +158,9 @@ def _dispatch(args, home: Path, deps, clock) -> int:
         if cmd == "submissions":
             if args.sub == "list":
                 _out(store.list_submissions())
+            elif args.sub == "prune":
+                n = retention.prune(S.Settings(home), store, clock.now(), args.dry_run)
+                print(f"would delete {n}" if args.dry_run else f"deleted {n}")
             else:
                 row = store.get_submission(args.id)
                 if row is None:
