@@ -472,3 +472,43 @@ def test_cli_settings_check_prints_the_allow_list_when_hosts_are_present(tmp_pat
         assert "api.vendor-a.example:443" in out and "127.0.0.1:8707" in out and SECRET not in out
     finally:
         f.close()
+
+
+# --- review fixes ----------------------------------------------------------------------------------------------------------------
+def test_api_params_keep_their_json_types_and_must_be_serializable(tmp_path, fakehttp):
+    f = fakehttp([OK_API])
+    h = H.build_host(api_spec(tmp_path, f.url, params=(("model", "m"), ("temperature", 0.2), ("max_tokens", 100), ("stream", False))))
+    h.run_session("counsel", "vb", "p", None)
+    body = json.loads(f.seen[0]["body"])
+    assert body["temperature"] == 0.2 and body["max_tokens"] == 100 and body["stream"] is False and body["model"] == "m"
+    with pytest.raises(ConfigError):
+        H.build_host(api_spec(tmp_path, f.url, params=(("model", "m"), ("x", object()))))
+
+
+@pytest.mark.parametrize("bad", ["-1", "NaN", "Infinity", "-Infinity"])
+def test_negative_or_non_finite_cost_and_tokens_are_unreadable_usage(tmp_path, fakehttp, bad):
+    f = fakehttp([(200, {"choices": [{"message": {"content": "x"}}], "usage": {"prompt_tokens": 5, "completion_tokens": 2, "cost": bad}})])
+    h = H.build_host(api_spec(tmp_path, f.url))
+    r = h.run_session("counsel", "vb", "p", None)
+    assert r.usage.cost is None and h.reports_usage is False
+    t, u, _ = H.parse_envelope(json.dumps({"result": "x", "usage": {"input_tokens": -3, "output_tokens": 2}, "total_cost_usd": bad}))
+    assert u is None or (u.tokens_in is None and u.cost is None)
+
+
+def test_api_redirect_is_not_followed(tmp_path):
+    target = Fake([OK_API])
+    class R(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(302); self.send_header("Location", target.url); self.send_header("Content-Length", "0"); self.end_headers()
+        def log_message(self, *a):
+            pass
+    srv = HTTPServer(("127.0.0.1", 0), R)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        h = H.build_host(api_spec(tmp_path, f"http://127.0.0.1:{srv.server_address[1]}/v1/chat/completions"))
+        with pytest.raises(H.HostStop) as e:
+            h.run_session("counsel", "vb", "p", None)
+        assert e.value.stop_reason == "host_failed" and target.n == 0 and target.seen == []
+    finally:
+        srv.shutdown(); srv.server_close(); target.close()

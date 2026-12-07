@@ -95,9 +95,10 @@ def _dec(v):
     if isinstance(v, bool) or v is None:
         return None
     try:
-        return Decimal(str(v))
+        d = Decimal(str(v))
     except InvalidOperation:
         return None
+    return d if d.is_finite() and d >= 0 else None            # negative or NaN/Infinity is an unreadable figure
 
 
 def _int(v):
@@ -193,11 +194,21 @@ class AgentHost(_Base):
         return HostResult(text, usage)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
 class ApiHost(_Base):
     def __init__(self, spec: HostSpec):
         super().__init__(spec)
-        self.params = {str(k): str(v) for k, v in spec.params}
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))      # direct to the allow-listed endpoint
+        self.params = {str(k): v for k, v in spec.params}                    # JSON types kept (numbers, booleans)
+        try:
+            json.dumps(self.params)
+        except (TypeError, ValueError):
+            raise ConfigError("host api parameters must be JSON values") from None
+        # direct to the allow-listed endpoint: no proxy, and a redirect is an error (it could leave the allow-list)
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
     def run_session(self, role: str, vendor: str, prompt: str, tools) -> HostResult:
         s = self.spec
