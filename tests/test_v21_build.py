@@ -296,3 +296,18 @@ def test_audit_user_reaches_every_name_create_allows(tmp_path, capsys):
         code, out, _ = run(tmp_path, "tokens", "audit", "--user", user, "--json", store=store, capsys=capsys)
         assert code == 0 and [r["name"] for r in json.loads(out.out)] == [f"{user}.desk"]
     assert run(tmp_path, "tokens", "audit", "--user", "a" * 30, "--json", store=store, capsys=capsys)[0] == 2
+
+
+@pytest.mark.parametrize("url,ok", [("http://feeder.example:8703", False), ("http://10.0.0.5:8703", False), ("https://feeder.example", True),
+                                    ("http://127.0.0.1:8703", True), ("http://localhost:8703", True), ("http://[::1]:8703", True)])
+def test_token_never_travels_in_clear(tmp_path, url, ok):
+    st, _ = host_settings(tmp_path)
+    for n in FEEDER_NAMES:
+        st.set(f"feeder_token_file.{n}", tokfile(tmp_path / f"{n}.tok"))
+    st.data["feeder_url.NewsFeeder"] = url
+    if ok:
+        evidence.from_settings(st)
+    else:
+        with pytest.raises(ConfigError) as e:
+            evidence.from_settings(st)
+        assert "feeder_url.NewsFeeder" in e.value.reason

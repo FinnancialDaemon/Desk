@@ -149,7 +149,7 @@ def test_cli_audit_user_json(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)[0]["status"] == "revoked"
     cli.main(["--home", str(tmp_path), "tokens", "audit", "--user", "zed", "--json"], deps)
     assert json.loads(capsys.readouterr().out) == []
-    for argv in (["--user", "amy"], ["--json"], ["--user", "Amy", "--json"], ["--user", "-a", "--json"], ["--user", "a" * 30, "--json"]):
+    for argv in (["--user", "amy"], ["--json"], ["--user", "Amy", "--json"], ["--user", "_a", "--json"], ["--user", "a" * 30, "--json"]):
         assert cli.main(["--home", str(tmp_path), "tokens", "audit", *argv], deps) == 2
     capsys.readouterr()
     assert cli.main(["--home", str(tmp_path), "tokens", "audit"], deps) == 0     # unchanged

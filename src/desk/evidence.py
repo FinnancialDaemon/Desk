@@ -13,7 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.parse import quote as _q, urlsplit
 
-from .settings import _abs_path_ok
+from .settings import _abs_path_ok, _url_ok
 from .creds import Credential, load_credential
 from .errors import ConfigError, FeederError, NotFound
 
@@ -66,6 +66,8 @@ def from_settings(st) -> "HttpEvidenceSource":
         url = st.get(f"feeder_url.{name}")
         if not url:
             raise Refused(f"missing_setting:feeder_url.{name}", f"setting feeder_url.{name} is unset")
+        if not _url_ok(url, True):
+            raise ConfigError(f"feeder_url.{name} must be an https URL (http only for loopback): a token never travels in the clear")
         key = f"feeder_token_file.{name}"
         path = st.get(key)
         if not path:
