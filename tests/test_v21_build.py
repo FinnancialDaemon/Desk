@@ -311,3 +311,25 @@ def test_token_never_travels_in_clear(tmp_path, url, ok):
         with pytest.raises(ConfigError) as e:
             evidence.from_settings(st)
         assert "feeder_url.NewsFeeder" in e.value.reason
+
+
+@pytest.mark.parametrize("verb", ["create", "rotate"])
+def test_file_path_with_dotdot_refused(tmp_path, capsys, monkeypatch, verb):
+    adm_ok(monkeypatch)
+    (tmp_path / "d").mkdir()
+    p = str(tmp_path / "d" / ".." / "x.tok")
+    store = MemStore()
+    T.TokenService(store, FakeClock(NOW)).create("amy.desk", "7d")
+    argv = ["tokens", "create", "bob.desk", "--ttl", "7d"] if verb == "create" else ["tokens", "rotate", "amy.desk"]
+    code, out, _ = run(tmp_path, *argv, "--file", p, store=store, capsys=capsys)
+    assert code == 2 and not (tmp_path / "x.tok").exists()
+
+
+def test_empty_database_is_a_one_line_refusal(tmp_path, capsys, monkeypatch):
+    import psycopg
+    adm_ok(monkeypatch)
+    store = MemStore()
+    def boom(*a, **k): raise psycopg.errors.UndefinedTable('relation "token" does not exist')
+    store.name_taken = boom
+    code, out, _ = run(tmp_path, "tokens", "create", "amy.desk", "--ttl", "7d", store=store, capsys=capsys)
+    assert code == 4 and "schema is not installed" in out.err and "Traceback" not in out.err and len(out.err.strip().splitlines()) == 1

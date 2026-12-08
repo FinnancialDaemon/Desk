@@ -14,6 +14,12 @@ from .clock import SystemClock
 from .creds import SecretFile
 from .errors import ConfigError, DeskError, Refused
 
+try:
+    from psycopg.errors import UndefinedTable as _UndefinedTable
+except ImportError:                                          # pragma: no cover
+    class _UndefinedTable(Exception):
+        pass
+
 PROG = "desk"
 
 
@@ -97,6 +103,10 @@ def main(argv=None, deps=None) -> int:
         return _dispatch(args, home, deps, clock)
     except Refused as e:
         print(f"refused: {e.stop_reason}: {e.reason}", file=sys.stderr)
+        return 4
+    except _UndefinedTable:
+        print("refused: schema_not_installed: the Desk schema is not installed in this database (the installer is desk.ddl.install; no desk command runs it)",
+              file=sys.stderr)
         return 4
     except DeskError as e:
         print(f"error: {e.reason}", file=sys.stderr)

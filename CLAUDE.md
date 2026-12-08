@@ -31,6 +31,7 @@ NAME CLASH: `Analysts/src/analysts/desk.py` is the Operator's brief display, NOT
 - Settings `feeder_token_file.<DataFeeder|NewsFeeder|Screener|Registrar-Hub>` (absolute path, no code default). `desk run` builds `HttpEvidenceSource` from them (`evidence.from_settings`); unset = `missing_setting:<key>`, unusable (missing, not a regular file, not mode 600, empty, more than one token) = `bad_token_file:<key>`. No `etc/secrets/desk/<feeder>.token` fallback exists in code, none was added. An injected `source` still wins (tests).
 - `desk tokens audit --user NAME --json`: JSON list of `NAME.*` tokens with name, status (active|revoked|expired), expires_at, calls, last_used; no secret or hash; NAME is any user part `create` allows (1 to 29 chars, so names of 25-29 chars are reachable); plain `audit [--failed] [--limit]` unchanged.
 - `evidence.from_settings` also refuses (ConfigError naming `feeder_url.<name>`) a non-https feeder URL unless the host is loopback (rule E3).
+- `--file` refuses `..` components. An empty database (UndefinedTable) gives one refusal line `schema_not_installed`, exit 4; no CLI installs the schema (only `desk.ddl.install`).
 - ETF plan refusal NOT built: no plan-kind concept exists in the code (one swing plan, V3 up to 15 sessions); open question to the owner.
 ## Environment
 Python 3.12 in `.venv`. Tests: `.venv/bin/pytest`; PostgreSQL tests read `DESK_TEST_PG_DSN` (skip when unset; one throwaway schema per test). Hub end-to-end test needs `DESK_TEST_REGISTRAR_ENV` (see `tests/test_hub_e2e.py`).

@@ -68,6 +68,8 @@ class SecretFile:
             raise ConfigError("--file needs a path")
         self.path = os.path.abspath(os.fspath(path))
         self._made = False
+        if ".." in str(path).split("/"):
+            raise ConfigError("the --file path must not contain ..")
         parent = os.path.dirname(self.path)
         if not os.path.isdir(parent):
             raise ConfigError("the --file directory does not exist")
