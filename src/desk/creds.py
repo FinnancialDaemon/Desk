@@ -56,3 +56,36 @@ def scrub(text: str, *secrets: str) -> str:
         if s:
             text = text.replace(s, "***")
     return re.sub(r"(?i)(api[_-]?key|token|secret|password)\s*[=:]\s*\S+", r"\1=***", text)
+
+
+class SecretFile:
+    """Delivers one new secret to a path: mode 600, created exclusively (never overwrites), never follows a symlink. `discard()` removes
+    what `write` made, so a failed store write leaves no file. Nothing here ever returns or prints the secret."""
+
+    def __init__(self, path):
+        if not isinstance(path, (str, os.PathLike)) or not str(path).strip() or "\0" in str(path):
+            raise ConfigError("--file needs a path")
+        self.path = os.path.abspath(os.fspath(path))
+        self._made = False
+        if os.path.lexists(self.path):
+            raise ConfigError("the --file path exists (a secret file is never overwritten or followed through a link)")
+        if not os.path.isdir(os.path.dirname(self.path)):
+            raise ConfigError("the --file directory does not exist")
+
+    def write(self, secret: str) -> None:
+        try:
+            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except OSError:
+            raise ConfigError("the --file path cannot be created") from None
+        self._made = True
+        with os.fdopen(fd, "w") as f:
+            f.write(secret + "\n")
+        os.chmod(self.path, 0o600)
+
+    def discard(self) -> None:
+        if self._made:
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
+            self._made = False

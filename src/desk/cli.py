@@ -9,8 +9,9 @@ import os
 import sys
 from pathlib import Path
 
-from . import admission, config, daemon, intake, retention, hosts as hosts_mod, profile as P, settings as S, tokens as T
+from . import admission, config, daemon, evidence as evidence_mod, intake, retention, hosts as hosts_mod, profile as P, settings as S, tokens as T
 from .clock import SystemClock
+from .creds import SecretFile
 from .errors import ConfigError, DeskError, Refused
 
 PROG = "desk"
@@ -58,11 +59,11 @@ def build(argv=None):
     st.add_parser("check")
     tk = sub.add_parser("tokens").add_subparsers(dest="sub", required=True)
     c = tk.add_parser("create")
-    c.add_argument("name"); c.add_argument("--ttl")
+    c.add_argument("name"); c.add_argument("--ttl"); c.add_argument("--file")
     tk.add_parser("list")
     tk.add_parser("revoke").add_argument("selector")
     tr = tk.add_parser("rotate")
-    tr.add_argument("selector"); tr.add_argument("--grace")
+    tr.add_argument("selector"); tr.add_argument("--grace"); tr.add_argument("--file")
     ta = tk.add_parser("audit")
     ta.add_argument("--failed", action="store_true"); ta.add_argument("--limit", type=int)
     sb = sub.add_parser("submissions").add_subparsers(dest="sub", required=True)
@@ -73,6 +74,10 @@ def build(argv=None):
     rn.add_parser("list")
     rn.add_parser("show").add_argument("id")
     return ap
+
+
+def _secret_file(path):
+    return None if path is None else SecretFile(path)
 
 
 def _store(args, role, deps):
@@ -158,14 +163,19 @@ def _dispatch(args, home: Path, deps, clock) -> int:
         svc = T.TokenService(store, clock)
         if args.sub == "create":
             adm = admission.token_admission(S.Settings(home), store)
-            tid, token = svc.create(args.name, args.ttl, admission=adm)
-            print(token)                            # shown once; never stored
+            sf = _secret_file(args.file)
+            tid, token = svc.create(args.name, args.ttl, admission=adm, deliver=sf)
+            print(sf.path if sf else token)         # with --file the secret goes only there; otherwise shown once, never stored
         elif args.sub == "list":
             _out(svc.list())
         elif args.sub == "rotate":
-            _, token = svc.rotate(args.selector, args.grace)
-            print(token)                            # shown once; never stored
-            print("this is the only time the token is shown; the old secret ends after the grace", file=sys.stderr)
+            sf = _secret_file(args.file)
+            _, token = svc.rotate(args.selector, args.grace, deliver=sf)
+            if sf:
+                print(sf.path)
+            else:
+                print(token)                        # shown once; never stored
+                print("this is the only time the token is shown; the old secret ends after the grace", file=sys.stderr)
         elif args.sub == "audit":
             _out([{"at": at, "token_id": tid, "action": a, "endpoint": e, "status": st}
                   for at, tid, a, e, st in svc.audit(args.failed, args.limit)])
@@ -243,7 +253,7 @@ def _run(args, home, deps, clock) -> int:
     if host is None:
         host = hosts_mod.from_settings(st)                  # refuses naming every unset key (missing_setting:<first>)
     if source is None:
-        raise Refused("no_source", "no evidence reader is configured: the feeder URLs are settings (feeder_url.*) but where each service's read-token file lives is not defined yet (open question to the owner)")
+        source = evidence_mod.from_settings(st)             # refuses naming the feeder_token_file.* key that is unset or unusable
     store = _store(args, "run", deps)
     job = RunJob(store, st, source, host, clock, Outbox(home), P.active(home), instance_id=args.instance)
     res = job.run("dry" if args.dry_run else "real", started_by, sample=args.sample, max_candidates=args.max_candidates)

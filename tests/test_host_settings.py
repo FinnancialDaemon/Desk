@@ -133,9 +133,9 @@ def test_desk_run_builds_hosts_from_settings_and_no_longer_stops_no_host(tmp_pat
     assert code == 4
     cap = capsys.readouterr()
     assert "no_host" not in cap.err and json.loads(cap.out)["stop_reason"] == "no_profile"     # got as far as the profile gate
-    # without an evidence source the run says what is missing instead of guessing token locations
+    # without an evidence source and without feeder_token_file.* the run names the unset key instead of guessing token locations
     code = cli.main(["--home", str(tmp_path), "run"], {"store": MemStore(), "clock": FakeClock(NOW), "started_by": "scheduler"})
-    assert code == 4 and "no_source" in capsys.readouterr().err
+    assert code == 4 and "feeder_token_file.DataFeeder" in capsys.readouterr().err
 
 
 def test_desk_run_with_a_missing_host_key_names_it(tmp_path, capsys):

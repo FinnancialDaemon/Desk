@@ -4,6 +4,7 @@ only the SHA-256 of the 256-bit secret is stored and it is compared in constant 
 verification of a known id is audited (id, action, endpoint template, status; never a secret, a symbol or a submission id)."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import re
@@ -50,11 +51,24 @@ def parse_token(token):
     return parts[1], parts[2]
 
 
+@contextlib.contextmanager
+def _delivery(deliver, token):
+    """`deliver` (an object with write(secret) and discard()) gets the secret BEFORE the store changes; if the store write fails the file is removed."""
+    if deliver is not None:
+        deliver.write(token)
+    try:
+        yield
+    except BaseException:
+        if deliver is not None:
+            deliver.discard()
+        raise
+
+
 class TokenService:
     def __init__(self, store, clock):
         self.store, self.clock = store, clock
 
-    def create(self, name, ttl, admission=None) -> tuple[str, str]:
+    def create(self, name, ttl, admission=None, deliver=None) -> tuple[str, str]:
         """(id, token string). `admission` is called with the number of submit tokens after this one and may refuse (item 4)."""
         if not isinstance(name, str) or not NAME_RE.match(name):
             raise AuthError("bad token name: '<user>.desk' with a lowercase user of at most 29 characters")
@@ -65,9 +79,10 @@ class TokenService:
             admission(self.store.count_submit_tokens() + 1)
         now = self.clock.now().astimezone(timezone.utc)
         tid, secret = secrets.token_hex(8), secrets.token_hex(32)
-        self.store.insert_token({"id": tid, "name": name, "scopes": ["submit"], "secret_sha256": _sha(secret), "created_at": now,
-                                 "expires_at": now + ttl, "revoked_at": None, "prev_sha256": None, "prev_valid_until": None})
-        self.store.add_audit(now, tid, "create", None, None)
+        with _delivery(deliver, f"{PREFIX}_{tid}_{secret}"):
+            self.store.insert_token({"id": tid, "name": name, "scopes": ["submit"], "secret_sha256": _sha(secret), "created_at": now,
+                                     "expires_at": now + ttl, "revoked_at": None, "prev_sha256": None, "prev_valid_until": None})
+            self.store.add_audit(now, tid, "create", None, None)
         return tid, f"{PREFIX}_{tid}_{secret}"
 
     def verify(self, token, scope="submit") -> dict:
@@ -116,7 +131,7 @@ class TokenService:
         self.store.revoke_token(row["id"], self.clock.now())
         self.store.add_audit(self.clock.now().astimezone(timezone.utc), row["id"], "revoke", None, None)
 
-    def rotate(self, selector: str, grace=None) -> tuple[str, str]:
+    def rotate(self, selector: str, grace=None, deliver=None) -> tuple[str, str]:
         """(id, new token string): a new secret, same id, scopes and lifetime (the expiry restarts from now). The old secret stays
         valid for `grace` (none by default, at most one day). A revoked token is not revived. The string is shown once."""
         row = next((r for r in self.store.list_tokens() if selector in (r["id"], r["name"])), None)
@@ -129,9 +144,10 @@ class TokenService:
             raise AuthError("grace too long: the maximum is 1 day")
         now = self.clock.now().astimezone(timezone.utc)
         secret = secrets.token_hex(32)
-        self.store.set_rotated(row["id"], _sha(secret), row["secret_sha256"] if g > timedelta(0) else None,
-                               now + g if g > timedelta(0) else None, now + (row["expires_at"] - row["created_at"]))
-        self.store.add_audit(now, row["id"], "rotate", None, None)
+        with _delivery(deliver, f"{PREFIX}_{row['id']}_{secret}"):
+            self.store.set_rotated(row["id"], _sha(secret), row["secret_sha256"] if g > timedelta(0) else None,
+                                   now + g if g > timedelta(0) else None, now + (row["expires_at"] - row["created_at"]))
+            self.store.add_audit(now, row["id"], "rotate", None, None)
         return row["id"], f"{PREFIX}_{row['id']}_{secret}"
 
     def audit(self, failed_only: bool = False, limit: int | None = None) -> list:

@@ -24,6 +24,7 @@ FEEDER_NAMES = ("DataFeeder", "NewsFeeder", "Screener", "Registrar-Hub")
 HOST_FIELDS = ("endpoint", "command", "workdir", "time_limit_seconds", "credential_file", "credential_env", "model")
 HOST_RE = re.compile(r"^host\.(analyst|counsel)\.(endpoint|command|workdir|time_limit_seconds|credential_file|credential_env|model)\Z")
 FEEDER_RE = re.compile(r"^feeder_url\.(DataFeeder|NewsFeeder|Screener|Registrar-Hub)\Z")
+FEEDER_TOKEN_RE = re.compile(r"^feeder_token_file\.(DataFeeder|NewsFeeder|Screener|Registrar-Hub)\Z")
 PRICE_RE = re.compile(r"^price_(in|out)_per_mtok\.([a-z0-9][a-z0-9_-]{0,39})\Z")
 ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}\Z")
 MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}\Z")
@@ -39,7 +40,9 @@ def is_int_name(name: str) -> bool:
 
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
-BAD_ENV = re.compile(r"^(PATH|HOME|SHELL|IFS|LD_.*|DYLD_.*|PYTHON.*|DESK_.*)\Z", re.I)
+# Matching is case-insensitive (re.I), so a lowercase `no_proxy` or `git_dir` is refused as well.
+BAD_ENV = re.compile(r"^(PATH|HOME|SHELL|IFS|LD_.*|DYLD_.*|PYTHON.*|DESK_.*|BASH_ENV|ENV|NODE_OPTIONS|NODE_PATH|PERL5.*|RUBY.*|GIT_.*|SSH_.*"
+                     r"|.*_PROXY|TMPDIR|USER|LOGNAME|PWD|CDPATH|FINNDAEMON_.*)\Z", re.I)
 
 
 def _url_ok(v, https_unless_loopback: bool = False) -> bool:
@@ -53,6 +56,10 @@ def _url_ok(v, https_unless_loopback: bool = False) -> bool:
     if u.scheme not in ("http", "https") or not u.hostname or u.query or u.fragment or (port is not None and port < 1):
         return False
     return not (https_unless_loopback and u.scheme == "http" and u.hostname not in LOOPBACK)
+
+
+def _abs_path_ok(v) -> bool:
+    return isinstance(v, str) and v.startswith("/") and "\0" not in v and v.rstrip("/") != "" and ".." not in v.split("/")
 
 
 def _is_int(v):
@@ -76,9 +83,16 @@ class Settings:
         elif FEEDER_RE.match(name):
             if not _url_ok(value):
                 raise ConfigError(f"{name} must be an http(s) URL without credentials")
+        elif FEEDER_TOKEN_RE.match(name):
+            if not _abs_path_ok(value):
+                raise ConfigError(f"{name} must be an absolute path to a file holding the token (not the root, no ..); never the token itself")
         elif HOST_RE.match(name):
             self._check_host_field(name, value)
-        elif name in DECS or CAP_RE.match(name) or PRICE_RE.match(name):
+        elif PRICE_RE.match(name):
+            if not isinstance(value, str) or not DEC_RE.fullmatch(value) or Decimal(value) <= 0:
+                raise ConfigError(f"{name} must be a decimal string > 0 (0 is refused so the cost cap binds; a flat-fee subscription "
+                                  "uses a notional price)")
+        elif name in DECS or CAP_RE.match(name):
             if not isinstance(value, str) or not DEC_RE.fullmatch(value) or Decimal(value) < 0:
                 raise ConfigError(f"{name} must be a non-negative decimal string")
         elif name in STRS:
@@ -110,8 +124,7 @@ class Settings:
             if not ok:
                 raise ConfigError(f"{name} must be a command line (executable first)")
         elif field in ("workdir", "credential_file"):
-            if (not isinstance(value, str) or not value.startswith("/") or "\0" in value or value.rstrip("/") == ""
-                    or ".." in value.split("/")):
+            if not _abs_path_ok(value):
                 raise ConfigError(f"{name} must be an absolute path (not the root, no ..)")
         elif field == "credential_env":
             if not isinstance(value, str) or not ENV_RE.match(value) or BAD_ENV.match(value):
@@ -155,8 +168,8 @@ class Settings:
             d = Decimal(v) if isinstance(v, str) and DEC_RE.fullmatch(v) else None
         except InvalidOperation:
             d = None
-        if d is None or not d.is_finite() or d < 0:
-            raise ConfigError(f"{name} in the settings file is not a non-negative decimal")
+        if d is None or not d.is_finite() or d <= 0:
+            raise ConfigError(f"{name} in the settings file is not a decimal > 0")
         return d
 
     def vendors(self) -> tuple[str, str]:

@@ -53,6 +53,34 @@ def _untrusted_tree(v, depth=0):
     return v if isinstance(v, (int, bool)) or v is None else None
 
 
+FEEDER_SERVICE = {"DataFeeder": "df", "NewsFeeder": "nf", "Screener": "sc", "Registrar-Hub": "hub"}
+
+
+def from_settings(st) -> "HttpEvidenceSource":
+    """The reader from `feeder_url.<name>` and `feeder_token_file.<name>`. Unset or unusable (missing, not a regular file, not mode 600,
+    empty, more than one token) is a refusal that names the key; the file is read again at each call, never kept."""
+    from .errors import Refused
+    endpoints, files = {}, {}
+    for name, svc in FEEDER_SERVICE.items():
+        url = st.get(f"feeder_url.{name}")
+        if not url:
+            raise Refused(f"missing_setting:feeder_url.{name}", f"setting feeder_url.{name} is unset")
+        key = f"feeder_token_file.{name}"
+        path = st.get(key)
+        if not path:
+            raise Refused(f"missing_setting:{key}", f"setting {key} is unset (the owner's choice; no default path)")
+        try:
+            secret = load_token_file(Path(path)).reveal()
+        except ConfigError as e:
+            raise Refused(f"bad_token_file:{key}", f"{key}: {e.reason}") from None
+        except (OSError, UnicodeDecodeError):
+            raise Refused(f"bad_token_file:{key}", f"{key}: the file cannot be read") from None
+        if len(secret.split()) != 1:
+            raise Refused(f"bad_token_file:{key}", f"{key}: the file must hold exactly one token")
+        endpoints[svc], files[svc] = url, path
+    return HttpEvidenceSource(endpoints, files)
+
+
 class HttpEvidenceSource:
     def __init__(self, endpoints: dict, token_files: dict, *, max_bytes: int = MAX_BYTES, timeout: float = TIMEOUT, today=None):
         if set(endpoints) != set(SERVICES):

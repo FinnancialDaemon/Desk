@@ -24,6 +24,12 @@ NAME CLASH: `Analysts/src/analysts/desk.py` is the Operator's brief display, NOT
 - The run record `run.hosts` (jsonb) holds per role `{host, kind, vendor, workdir_hash}`; the hash covers every file in the working directory, the command and the parameters; symlinks and a working directory holding the credential are refused. No secret, path or model text goes in it.
 - `RoleHosts.allow_list(feeders)` = DataFeeder, NewsFeeder, Screener, Registrar-Hub plus each host's vendor endpoint (`host:port`); `desk settings check` prints it when a host configuration is supplied.
 
+## v2.1 build block (2026-12-08, branch `v2.1-hosts`)
+- `price_in_per_mtok.<vendor>` / `price_out_per_mtok.<vendor>` must be > 0 (also on read); a flat-fee subscription uses a notional price so the cost cap binds.
+- `credential_env` deny-list (case-insensitive, like before): PATH HOME SHELL IFS LD_* DYLD_* PYTHON* DESK_* BASH_ENV ENV NODE_OPTIONS NODE_PATH PERL5* RUBY* GIT_* SSH_* *_PROXY TMPDIR USER LOGNAME PWD CDPATH FINNDAEMON_*. Lowercase `no_proxy` is refused too. Everything else is allowed.
+- `desk tokens create NAME --ttl N [--file PATH]` and `desk tokens rotate SELECTOR [--grace N] [--file PATH]`: with `--file` the secret goes only to PATH (mode 600, exclusive create, no symlink, never overwritten, removed again if the store write fails) and only the path is printed; without it the old print-once output is unchanged.
+- Settings `feeder_token_file.<DataFeeder|NewsFeeder|Screener|Registrar-Hub>` (absolute path, no code default). `desk run` builds `HttpEvidenceSource` from them (`evidence.from_settings`); unset = `missing_setting:<key>`, unusable (missing, not a regular file, not mode 600, empty, more than one token) = `bad_token_file:<key>`. No `etc/secrets/desk/<feeder>.token` fallback exists in code, none was added. An injected `source` still wins (tests).
+- ETF plan refusal NOT built: no plan-kind concept exists in the code (one swing plan, V3 up to 15 sessions); open question to the owner.
 ## Environment
 Python 3.12 in `.venv`. Tests: `.venv/bin/pytest`; PostgreSQL tests read `DESK_TEST_PG_DSN` (skip when unset; one throwaway schema per test). Hub end-to-end test needs `DESK_TEST_REGISTRAR_ENV` (see `tests/test_hub_e2e.py`).
 
