@@ -173,6 +173,20 @@ class PgStore:
         self._do("UPDATE token SET secret_sha256=%s, prev_sha256=%s, prev_valid_until=%s, expires_at=%s WHERE id=%s",
                  (secret_sha256, prev_sha256, prev_valid_until, expires_at, token_id))
 
+    def insert_token_audited(self, row, at):
+        """The token row and its `create` audit row in ONE transaction."""
+        with self._conn() as c:
+            c.execute("INSERT INTO token (id, name, scopes, secret_sha256, created_at, expires_at, revoked_at) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                      (row["id"], row["name"], row["scopes"], row["secret_sha256"], row["created_at"], row["expires_at"], row["revoked_at"]))
+            c.execute("INSERT INTO token_audit (at, token_id, action, endpoint, status) VALUES (%s,%s,'create',NULL,NULL)", (at, row["id"]))
+
+    def rotate_token_audited(self, token_id, secret_sha256, prev_sha256, prev_valid_until, expires_at, at):
+        """The new secret and its `rotate` audit row in ONE transaction."""
+        with self._conn() as c:
+            c.execute("UPDATE token SET secret_sha256=%s, prev_sha256=%s, prev_valid_until=%s, expires_at=%s WHERE id=%s",
+                      (secret_sha256, prev_sha256, prev_valid_until, expires_at, token_id))
+            c.execute("INSERT INTO token_audit (at, token_id, action, endpoint, status) VALUES (%s,%s,'rotate',NULL,NULL)", (at, token_id))
+
     def add_audit(self, at, token_id, action, endpoint, status):
         self._do("INSERT INTO token_audit (at, token_id, action, endpoint, status) VALUES (%s,%s,%s,%s,%s)", (at, token_id, action, endpoint, status))
 

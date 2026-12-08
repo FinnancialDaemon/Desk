@@ -190,3 +190,109 @@ def test_evidence_from_settings_builds_reader(tmp_path):
         st.set(f"feeder_token_file.{n}", tokfile(tmp_path / f"{n}.tok"))
     src = evidence.from_settings(st)
     assert isinstance(src, evidence.HttpEvidenceSource)
+
+
+# --- review fixes --------------------------------------------------------------------------------------------------------------
+from desk import creds
+
+
+def test_rotate_audit_failure_rolls_back_secret_and_discards_file(tmp_path):
+    store = MemStore()
+    svc = T.TokenService(store, FakeClock(NOW))
+    _, old = svc.create("amy.desk", "7d")
+    before = dict(next(iter(store.tokens.values())))
+    def boom(*a): raise RuntimeError("audit down")
+    store.add_audit = boom
+    sf = creds.SecretFile(tmp_path / "n.tok")
+    with pytest.raises(RuntimeError):
+        svc.rotate("amy.desk", deliver=sf)
+    assert next(iter(store.tokens.values())) == before and not (tmp_path / "n.tok").exists()
+    assert svc.verify(old)                                           # the old secret still works
+
+
+def test_create_audit_failure_leaves_no_token_and_no_file(tmp_path):
+    store = MemStore()
+    def boom(*a): raise RuntimeError("audit down")
+    store.add_audit = boom
+    svc = T.TokenService(store, FakeClock(NOW))
+    with pytest.raises(RuntimeError):
+        svc.create("amy.desk", "7d", deliver=creds.SecretFile(tmp_path / "n.tok"))
+    assert not store.tokens and not (tmp_path / "n.tok").exists()
+
+
+def test_file_kept_when_rollback_cannot_be_confirmed(tmp_path):
+    store = MemStore()
+    svc = T.TokenService(store, FakeClock(NOW))
+    svc.create("amy.desk", "7d")
+    def boom(*a): raise RuntimeError("down")
+    store.rotate_token_audited = boom
+    store.get_token = boom
+    with pytest.raises(RuntimeError):
+        svc.rotate("amy.desk", deliver=creds.SecretFile(tmp_path / "n.tok"))
+    assert (tmp_path / "n.tok").exists()
+
+
+def test_deliver_write_failure_always_discards(tmp_path):
+    class Bad:
+        path = str(tmp_path / "f")
+        def write(self, s):
+            open(self.path, "w").write("partial"); raise OSError("disk")
+        def discard(self):
+            os.unlink(self.path)
+    svc = T.TokenService(MemStore(), FakeClock(NOW))
+    with pytest.raises(OSError):
+        svc.create("amy.desk", "7d", deliver=Bad())
+    assert not (tmp_path / "f").exists()
+
+
+def test_secretfile_refuses_symlinked_parent(tmp_path):
+    real = tmp_path / "real"; real.mkdir()
+    (tmp_path / "ln").symlink_to(real)
+    with pytest.raises(ConfigError):
+        creds.SecretFile(tmp_path / "ln" / "x.tok")
+    sf = creds.SecretFile(real / "x.tok"); sf.write("s")
+    assert stat.S_IMODE((real / "x.tok").stat().st_mode) == 0o600
+
+
+def test_from_settings_revalidates_path_on_read(tmp_path):
+    st, _ = host_settings(tmp_path)
+    for n in FEEDER_NAMES:
+        st.set(f"feeder_token_file.{n}", tokfile(tmp_path / f"{n}.tok"))
+    st.data["feeder_token_file.Screener"] = "relative.tok"
+    with pytest.raises(Refused) as e:
+        evidence.from_settings(st)
+    assert "feeder_token_file.Screener" in e.value.reason
+    st.data["feeder_token_file.Screener"] = str(tmp_path) + "/../x"
+    with pytest.raises(Refused):
+        evidence.from_settings(st)
+
+
+@pytest.mark.parametrize("kind", ["mode", "empty", "two", "link", "dir", "missing"])
+def test_token_file_errors_never_quote_contents(tmp_path, kind):
+    p = tmp_path / "s.tok"
+    secret = "SUPERSECRETVALUE123"
+    if kind == "mode": tokfile(p, secret, 0o644)
+    elif kind == "empty": tokfile(p, "\n")
+    elif kind == "two": tokfile(p, secret + "\n" + secret + "\n")
+    elif kind == "dir": p.mkdir()
+    elif kind == "link":
+        tokfile(tmp_path / "t", secret); p.symlink_to(tmp_path / "t")
+    st, _ = host_settings(tmp_path)
+    for n in FEEDER_NAMES:
+        st.set(f"feeder_token_file.{n}", str(p))
+    with pytest.raises((Refused, ConfigError)) as e:
+        evidence.from_settings(st)
+    assert secret not in e.value.reason and secret not in str(e.value)
+    with pytest.raises(ConfigError) as e2:
+        creds.load_credential(p)
+    assert secret not in e2.value.reason
+
+
+def test_audit_user_reaches_every_name_create_allows(tmp_path, capsys):
+    store = MemStore()
+    svc = T.TokenService(store, FakeClock(NOW))
+    for user in ("a", "9lives", "a" * 24, "a" * 29):
+        svc.create(f"{user}.desk", "7d")
+        code, out, _ = run(tmp_path, "tokens", "audit", "--user", user, "--json", store=store, capsys=capsys)
+        assert code == 0 and [r["name"] for r in json.loads(out.out)] == [f"{user}.desk"]
+    assert run(tmp_path, "tokens", "audit", "--user", "a" * 30, "--json", store=store, capsys=capsys)[0] == 2

@@ -52,19 +52,30 @@ def parse_token(token):
 
 
 @contextlib.contextmanager
-def _delivery(deliver, token):
-    """`deliver` (an object with write(secret) and discard()) gets the secret BEFORE the store changes; if the store write fails the file is removed."""
-    if deliver is not None:
+def _delivery(deliver, token, rolled_back):
+    """`deliver` (an object with write(secret) and discard()) gets the secret BEFORE the store changes. If the store change fails the file is
+    removed only when `rolled_back()` confirms the store still holds the old state; when that cannot be confirmed the file is kept."""
+    if deliver is None:
+        yield
+        return
+    try:
         deliver.write(token)
+    except BaseException:
+        deliver.discard()
+        raise
     try:
         yield
     except BaseException:
-        if deliver is not None:
+        try:
+            confirmed = rolled_back()
+        except Exception:
+            confirmed = False
+        if confirmed:
             deliver.discard()
         raise
 
 
-USER_RE = re.compile(r"^[a-z][a-z0-9_-]{0,23}\Z")
+USER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,28}\Z")      # every user part `create` allows (NAME_RE), 1 to 29 chars
 
 
 def audit_user(svc, user, as_json) -> list[dict]:
@@ -72,7 +83,7 @@ def audit_user(svc, user, as_json) -> list[dict]:
     if not as_json or user is None:
         raise AuthError("--user and --json go together")
     if not USER_RE.match(user):
-        raise AuthError("bad user name: [a-z][a-z0-9_-]{0,23}")
+        raise AuthError("bad user name: [a-z0-9][a-z0-9_-]{0,28}")
     now = svc.clock.now().astimezone(timezone.utc)
     calls: dict = {}
     for at, tid, action, _e, _s in svc.store.audit_rows(False, None):
@@ -104,10 +115,9 @@ class TokenService:
             admission(self.store.count_submit_tokens() + 1)
         now = self.clock.now().astimezone(timezone.utc)
         tid, secret = secrets.token_hex(8), secrets.token_hex(32)
-        with _delivery(deliver, f"{PREFIX}_{tid}_{secret}"):
-            self.store.insert_token({"id": tid, "name": name, "scopes": ["submit"], "secret_sha256": _sha(secret), "created_at": now,
-                                     "expires_at": now + ttl, "revoked_at": None, "prev_sha256": None, "prev_valid_until": None})
-            self.store.add_audit(now, tid, "create", None, None)
+        with _delivery(deliver, f"{PREFIX}_{tid}_{secret}", lambda: self.store.get_token(tid) is None):
+            self.store.insert_token_audited({"id": tid, "name": name, "scopes": ["submit"], "secret_sha256": _sha(secret), "created_at": now,
+                                             "expires_at": now + ttl, "revoked_at": None, "prev_sha256": None, "prev_valid_until": None}, now)
         return tid, f"{PREFIX}_{tid}_{secret}"
 
     def verify(self, token, scope="submit") -> dict:
@@ -169,10 +179,9 @@ class TokenService:
             raise AuthError("grace too long: the maximum is 1 day")
         now = self.clock.now().astimezone(timezone.utc)
         secret = secrets.token_hex(32)
-        with _delivery(deliver, f"{PREFIX}_{row['id']}_{secret}"):
-            self.store.set_rotated(row["id"], _sha(secret), row["secret_sha256"] if g > timedelta(0) else None,
-                                   now + g if g > timedelta(0) else None, now + (row["expires_at"] - row["created_at"]))
-            self.store.add_audit(now, row["id"], "rotate", None, None)
+        with _delivery(deliver, f"{PREFIX}_{row['id']}_{secret}", lambda: self.store.get_token(row["id"])["secret_sha256"] == row["secret_sha256"]):
+            self.store.rotate_token_audited(row["id"], _sha(secret), row["secret_sha256"] if g > timedelta(0) else None,
+                                            now + g if g > timedelta(0) else None, now + (row["expires_at"] - row["created_at"]), now)
         return row["id"], f"{PREFIX}_{row['id']}_{secret}"
 
     def audit(self, failed_only: bool = False, limit: int | None = None) -> list:

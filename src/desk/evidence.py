@@ -13,6 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.parse import quote as _q, urlsplit
 
+from .settings import _abs_path_ok
 from .creds import Credential, load_credential
 from .errors import ConfigError, FeederError, NotFound
 
@@ -69,6 +70,8 @@ def from_settings(st) -> "HttpEvidenceSource":
         path = st.get(key)
         if not path:
             raise Refused(f"missing_setting:{key}", f"setting {key} is unset (the owner's choice; no default path)")
+        if not _abs_path_ok(path):
+            raise Refused(f"bad_token_file:{key}", f"{key}: must be an absolute path (not the root, no ..)")
         try:
             secret = load_token_file(Path(path)).reveal()
         except ConfigError as e:

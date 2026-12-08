@@ -118,6 +118,24 @@ class MemStore:
     def set_rotated(self, token_id, secret_sha256, prev_sha256, prev_valid_until, expires_at):
         self.tokens[token_id].update(secret_sha256=secret_sha256, prev_sha256=prev_sha256, prev_valid_until=prev_valid_until, expires_at=expires_at)
 
+    def insert_token_audited(self, row, at):
+        snap = (dict(self.tokens), list(self.audit))
+        try:
+            self.insert_token(row)
+            self.add_audit(at, row["id"], "create", None, None)
+        except BaseException:
+            self.tokens, self.audit = snap
+            raise
+
+    def rotate_token_audited(self, token_id, secret_sha256, prev_sha256, prev_valid_until, expires_at, at):
+        snap = ({k: dict(v) for k, v in self.tokens.items()}, list(self.audit))
+        try:
+            self.set_rotated(token_id, secret_sha256, prev_sha256, prev_valid_until, expires_at)
+            self.add_audit(at, token_id, "rotate", None, None)
+        except BaseException:
+            self.tokens, self.audit = snap
+            raise
+
     def add_audit(self, at, token_id, action, endpoint, status):
         self.audit.append((at, token_id, action, endpoint, status))
 
