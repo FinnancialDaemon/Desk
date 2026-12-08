@@ -66,6 +66,7 @@ def build(argv=None):
     tr.add_argument("selector"); tr.add_argument("--grace"); tr.add_argument("--file")
     ta = tk.add_parser("audit")
     ta.add_argument("--failed", action="store_true"); ta.add_argument("--limit", type=int)
+    ta.add_argument("--user"); ta.add_argument("--json", action="store_true")
     sb = sub.add_parser("submissions").add_subparsers(dest="sub", required=True)
     sb.add_parser("list")
     sb.add_parser("show").add_argument("id")
@@ -176,6 +177,8 @@ def _dispatch(args, home: Path, deps, clock) -> int:
             else:
                 print(token)                        # shown once; never stored
                 print("this is the only time the token is shown; the old secret ends after the grace", file=sys.stderr)
+        elif args.sub == "audit" and (args.user is not None or args.json):
+            _out(T.audit_user(svc, args.user, args.json))
         elif args.sub == "audit":
             _out([{"at": at, "token_id": tid, "action": a, "endpoint": e, "status": st}
                   for at, tid, a, e, st in svc.audit(args.failed, args.limit)])

@@ -64,6 +64,31 @@ def _delivery(deliver, token):
         raise
 
 
+USER_RE = re.compile(r"^[a-z][a-z0-9_-]{0,23}\Z")
+
+
+def audit_user(svc, user, as_json) -> list[dict]:
+    """`audit --user NAME --json`: that user's tokens (`NAME.<service>`), never a secret or hash."""
+    if not as_json or user is None:
+        raise AuthError("--user and --json go together")
+    if not USER_RE.match(user):
+        raise AuthError("bad user name: [a-z][a-z0-9_-]{0,23}")
+    now = svc.clock.now().astimezone(timezone.utc)
+    calls: dict = {}
+    for at, tid, action, _e, _s in svc.store.audit_rows(False, None):
+        if action == "call":
+            n, last = calls.get(tid, (0, None))
+            calls[tid] = (n + 1, at if last is None or at > last else last)
+    out = []
+    for r in svc.store.list_tokens():
+        if r["name"].split(".", 1)[0] != user:
+            continue
+        status = "revoked" if r["revoked_at"] is not None else "expired" if now >= r["expires_at"] else "active"
+        n, last = calls.get(r["id"], (0, None))
+        out.append({"name": r["name"], "status": status, "expires_at": r["expires_at"], "calls": n, "last_used": last})
+    return out
+
+
 class TokenService:
     def __init__(self, store, clock):
         self.store, self.clock = store, clock

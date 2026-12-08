@@ -126,3 +126,30 @@ def test_intake_audits_calls_by_template_never_by_symbol_or_submission_id():
     assert [(r[3], r[4]) for r in calls] == [("POST /v1/submissions", 202), ("GET /v1/submissions/{id}", 200)]
     dump = json.dumps([[str(x) for x in r] for r in rows])
     assert "AAPL" not in dump and b["submission_id"] not in dump and "amy.desk" not in dump
+
+
+def test_cli_audit_user_json(tmp_path, capsys):
+    store, clock = MemStore(), FakeClock(T0)
+    svc = T.TokenService(store, clock)
+    _, tok = svc.create("amy.desk", "7d")
+    svc.create("bob.desk", "7d")
+    tid = tok.split("_")[1]
+    svc.audit_call(tid, "POST /v1/submissions", 201)
+    clock.advance(timedelta(hours=1)) if hasattr(clock, "advance") else None
+    svc.audit_call(tid, "GET /v1/submissions/{id}", 200)
+    deps = {"store": store, "clock": clock}
+    assert cli.main(["--home", str(tmp_path), "tokens", "audit", "--user", "amy", "--json"], deps) == 0
+    out = capsys.readouterr().out
+    rows = json.loads(out)
+    assert len(rows) == 1 and set(rows[0]) == {"name", "status", "expires_at", "calls", "last_used"}
+    assert rows[0]["name"] == "amy.desk" and rows[0]["status"] == "active" and rows[0]["calls"] == 2 and rows[0]["last_used"]
+    assert tok.split("_")[2] not in out and "sha256" not in out
+    svc.revoke("amy.desk")
+    cli.main(["--home", str(tmp_path), "tokens", "audit", "--user", "amy", "--json"], deps)
+    assert json.loads(capsys.readouterr().out)[0]["status"] == "revoked"
+    cli.main(["--home", str(tmp_path), "tokens", "audit", "--user", "zed", "--json"], deps)
+    assert json.loads(capsys.readouterr().out) == []
+    for argv in (["--user", "amy"], ["--json"], ["--user", "Amy", "--json"], ["--user", "1a", "--json"], ["--user", "a" * 25, "--json"]):
+        assert cli.main(["--home", str(tmp_path), "tokens", "audit", *argv], deps) == 2
+    capsys.readouterr()
+    assert cli.main(["--home", str(tmp_path), "tokens", "audit"], deps) == 0     # unchanged
