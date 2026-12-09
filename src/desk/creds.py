@@ -88,11 +88,14 @@ class SecretFile:
         except OSError:
             raise ConfigError("the --file path cannot be created") from None
         try:
-            with os.fdopen(fd, "w") as f:
-                os.fchmod(f.fileno(), 0o600)
-                f.write(secret + "\n")
-                f.flush()
-                os.fsync(f.fileno())
+            try:
+                with os.fdopen(fd, "w") as f:
+                    os.fchmod(f.fileno(), 0o600)
+                    f.write(secret + "\n")
+                    f.flush()
+                    os.fsync(f.fileno())
+            except OSError:
+                raise ConfigError("the --file path cannot be written") from None
             try:
                 os.link(tmp, self.path)
             except OSError:
@@ -102,7 +105,10 @@ class SecretFile:
             try:
                 os.unlink(tmp)
             except OSError:
-                pass
+                if self._made:
+                    # the final name exists and so does a second copy of the secret: undo and report
+                    self.discard()
+                    raise ConfigError(f"the temporary secret file {tmp} could not be removed; the --file was removed too, retry") from None
 
     def discard(self) -> None:
         if self._made:

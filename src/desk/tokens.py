@@ -84,7 +84,7 @@ def audit_user(svc, user, as_json) -> list[dict]:
     if not as_json or user is None:
         raise AuthError("--user and --json go together")
     if not USER_RE.match(user):
-        raise AuthError("bad user name: [a-z0-9][a-z0-9_-]{0,23}")
+        raise AuthError(f"bad user name: {USER_PART}")
     now = svc.clock.now().astimezone(timezone.utc)
     calls: dict = {}
     for at, tid, action, _e, _s in svc.store.audit_rows(False, None):

@@ -46,7 +46,22 @@ def test_schema_install_created_then_unchanged(tmp_path, capsys):
 def test_schema_install_refuses_without_dsn(tmp_path, capsys, monkeypatch):
     monkeypatch.delenv("DESK_PG_DSN_OWNER", raising=False)
     code, out, _ = cli.main(["--home", str(tmp_path), "schema", "install"], {}), capsys.readouterr(), None
-    assert code != 0 and len(out.err.strip().splitlines()) == 1 and "DESK_PG_DSN_OWNER" in out.err
+    assert code == 4 and len(out.err.strip().splitlines()) == 1 and "DESK_PG_DSN_OWNER" in out.err
+
+
+def test_schema_install_missing_roles_is_a_one_line_refusal_and_keeps_injected_conn(tmp_path, capsys):
+    import psycopg
+    class C(FakeConn):
+        closed = False
+        def execute(self, s, *a):
+            if s.startswith("GRANT"):
+                raise psycopg.errors.UndefinedObject('role "desk_intake" does not exist')
+            return super().execute(s, *a)
+        def close(self): self.closed = True
+    c = C(False)
+    code, out, _ = run(tmp_path, "schema", "install", deps={"schema_conn": c}, capsys=capsys)
+    assert code == 4 and len(out.err.strip().splitlines()) == 1 and "desk_intake" in out.err and "desk_run" in out.err
+    assert not c.closed
 
 
 # (d) restart notice
@@ -60,9 +75,21 @@ def test_failed_write_leaves_no_file_and_no_temp(tmp_path, monkeypatch):
     def boom(fd): raise OSError("disk")
     monkeypatch.setattr(os, "fsync", boom)
     sf = SecretFile(tmp_path / "s.tok")
-    with pytest.raises(Exception):
+    with pytest.raises(ConfigError):
         sf.write("secret")
     assert os.listdir(tmp_path) == []
+
+
+def test_unlink_failure_after_link_removes_the_second_copy(tmp_path, monkeypatch):
+    real = os.unlink
+    def flaky(p, *a, **k):
+        if str(p).endswith(".tmp"):
+            raise OSError("busy")
+        return real(p, *a, **k)
+    monkeypatch.setattr(os, "unlink", flaky)
+    with pytest.raises(ConfigError, match="could not be removed"):
+        SecretFile(tmp_path / "s.tok").write("secret")
+    assert not (tmp_path / "s.tok").exists()
 
 
 def test_write_ok_mode_600_and_no_temp_left(tmp_path):
@@ -93,7 +120,7 @@ def test_user_name_24_ok_25_refused_in_create_and_audit(tmp_path, capsys, monkey
 
 
 def test_one_shared_validator():
-    assert T.NAME_RE.pattern == r"^" + T.USER_RE.pattern[1:-2] + r"\.desk\Z"
+    assert T.NAME_RE.pattern == r"^" + T.USER_RE.pattern[1:-2] + r"\.desk\Z" and T.USER_PART in T.USER_RE.pattern
 
 
 # (h) deny-list
@@ -107,5 +134,18 @@ def test_one_shared_validator():
                                "PAGER", "GREP_OPTIONS", "LESSOPEN", "CURL_HOME", "WGETRC", "KRB5_CONFIG", "KRB5CCNAME", "SSLKEYLOGFILE",
                                "OPENAI_API_BASE", "ANTHROPIC_BASE_URL", "LD_PRELOAD", "NODE_PATH", "JAVA_OPTS"])
 def test_deny_list_extended(tmp_path, n):
+    with pytest.raises(ConfigError):
+        S.Settings(tmp_path).set("host.analyst.credential_env", n)
+
+
+@pytest.mark.parametrize("n", ["GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENERATIVE_AI_API_KEY", "ANTHROPIC_API_KEY",
+                               "OPENAI_API_KEY", "GEMINI_API_KEY", "google_api_key", "GOGGLES_KEY", "LESSON_KEY"])
+def test_typical_credential_names_are_allowed(tmp_path, n):
+    st = S.Settings(tmp_path)
+    st.set("host.analyst.credential_env", n)
+
+
+@pytest.mark.parametrize("n", ["CGO_ENABLED", "GOROOT", "GOTOOLCHAIN", "LESSCLOSE", "LESSHISTFILE", "LESS", "lessopen"])
+def test_go_and_less_injection_names_stay_denied(tmp_path, n):
     with pytest.raises(ConfigError):
         S.Settings(tmp_path).set("host.analyst.credential_env", n)

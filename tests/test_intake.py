@@ -175,7 +175,8 @@ def test_real_http_loopback_roundtrip(env):
 
 def test_server_refuses_a_non_loopback_bind(env):
     from desk.server import make_server
-    with pytest.raises(Exception):
+    from desk.errors import ConfigError
+    with pytest.raises(ConfigError):
         make_server(env[0], "0.0.0.0", 0)
 
 

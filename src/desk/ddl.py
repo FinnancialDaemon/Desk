@@ -68,7 +68,7 @@ def install(conn, intake: str = "desk_intake", run: str = "desk_run", with_grant
 
 def ensure(conn, intake: str = "desk_intake", run: str = "desk_run") -> bool:
     """Idempotent installer: True if it created the schema, False if the `submission` table already exists (nothing is touched)."""
-    if conn.execute("SELECT to_regclass('submission')").fetchone()[0] is not None:
+    if conn.execute("SELECT to_regclass(current_schema() || '.submission')").fetchone()[0] is not None:
         return False
     install(conn, intake, run)
     conn.commit()

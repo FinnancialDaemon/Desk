@@ -8,6 +8,7 @@ import urllib.parse
 import pytest
 
 from desk import cli, daemon
+from desk.errors import ConfigError
 
 
 def free_port():
@@ -28,7 +29,7 @@ def test_pidfile_handling(tmp_path):
 
 def test_instance_name_is_confined(tmp_path):
     for bad in ("../x", "a/b", "", "A", "x" * 40):
-        with pytest.raises(Exception):
+        with pytest.raises(ConfigError):
             daemon.pidfile(tmp_path, bad)
 
 

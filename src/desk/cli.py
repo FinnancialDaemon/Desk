@@ -106,7 +106,7 @@ def main(argv=None, deps=None) -> int:
         print(f"refused: {e.stop_reason}: {e.reason}", file=sys.stderr)
         return 4
     except _UndefinedTable:
-        print("refused: schema_not_installed: the Desk schema is not installed in this database (the installer is desk.ddl.install; no desk command runs it)",
+        print("refused: schema_not_installed: the Desk schema is not installed in this database (run `desk schema install` as the owner)",
               file=sys.stderr)
         return 4
     except DeskError as e:
@@ -233,19 +233,23 @@ def _dispatch(args, home: Path, deps, clock) -> int:
 
 
 def _schema_install(args, home, deps) -> int:
+    import psycopg
     from . import ddl
     conn = deps.get("schema_conn")
-    if conn is None:
+    opened = conn is None
+    if opened:
         try:
             dsn = config.dsn(home, "owner")
         except ConfigError as e:
             raise Refused("no_owner_dsn", e.reason) from None
-        import psycopg
         conn = psycopg.connect(dsn, connect_timeout=10)
     try:
         print("created" if ddl.ensure(conn) else "unchanged")
+    except psycopg.Error as e:
+        raise Refused("schema_install_failed", f"{type(e).__name__}: roles desk_intake and desk_run must exist first (run the InfraSetup role script), then retry") from None
     finally:
-        conn.close()
+        if opened:
+            conn.close()
     return 0
 
 
