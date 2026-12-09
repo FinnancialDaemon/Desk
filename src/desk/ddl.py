@@ -64,3 +64,12 @@ def grants(intake: str = "desk_intake", run: str = "desk_run") -> list[str]:
 def install(conn, intake: str = "desk_intake", run: str = "desk_run", with_grants: bool = True) -> None:
     for s in SCHEMA + (grants(intake, run) if with_grants else []):
         conn.execute(s)
+
+
+def ensure(conn, intake: str = "desk_intake", run: str = "desk_run") -> bool:
+    """Idempotent installer: True if it created the schema, False if the `submission` table already exists (nothing is touched)."""
+    if conn.execute("SELECT to_regclass('submission')").fetchone()[0] is not None:
+        return False
+    install(conn, intake, run)
+    conn.commit()
+    return True

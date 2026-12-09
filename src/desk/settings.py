@@ -42,7 +42,12 @@ def is_int_name(name: str) -> bool:
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 # Matching is case-insensitive (re.I), so a lowercase `no_proxy` or `git_dir` is refused as well.
 BAD_ENV = re.compile(r"^(PATH|HOME|SHELL|IFS|LD_.*|DYLD_.*|PYTHON.*|DESK_.*|BASH_ENV|ENV|NODE_OPTIONS|NODE_PATH|PERL5.*|RUBY.*|GIT_.*|SSH_.*"
-                     r"|.*_PROXY|TMPDIR|USER|LOGNAME|PWD|CDPATH|FINNDAEMON_.*)\Z", re.I)
+                     r"|.*_PROXY|TMPDIR|USER|LOGNAME|PWD|CDPATH|FINNDAEMON_.*"
+                     # 2026-12-08: loader, TLS-trust, runtime-option, shell-startup and config-location injection variables
+                     r"|SSL_CERT_.*|SSLKEYLOGFILE|REQUESTS_CA_BUNDLE|CURL_.*|WGETRC|OPENSSL_.*|NODE_.*|NPM_CONFIG_.*|_?JAVA.*_(TOOL_)?OPTIONS|JAVA_.*"
+                     r"|JDK_JAVA_OPTIONS|CLASSPATH|ZDOTDIR|PROMPT_COMMAND|PS4|BASHOPTS|SHELLOPTS|XDG_.*|PIP_.*|UV_.*|CARGO_.*|GO.*"
+                     r"|GCONV_PATH|LOCPATH|NLSPATH|HOSTALIASES|RES_OPTIONS|MALLOC_.*|COMSPEC|TERMINFO.*|MANPATH|EDITOR|VISUAL|PAGER|GREP_OPTIONS"
+                     r"|LESS.*|KRB5.*|.*_BASE_URL|.*_API_BASE)\Z", re.I)
 
 
 def _url_ok(v, https_unless_loopback: bool = False) -> bool:

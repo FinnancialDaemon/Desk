@@ -73,6 +73,7 @@ def build(argv=None):
     ta = tk.add_parser("audit")
     ta.add_argument("--failed", action="store_true"); ta.add_argument("--limit", type=int)
     ta.add_argument("--user"); ta.add_argument("--json", action="store_true")
+    sub.add_parser("schema").add_subparsers(dest="sub", required=True).add_parser("install")
     sb = sub.add_parser("submissions").add_subparsers(dest="sub", required=True)
     sb.add_parser("list")
     sb.add_parser("show").add_argument("id")
@@ -141,6 +142,7 @@ def _dispatch(args, home: Path, deps, clock) -> int:
                 admission.enable_submissions(st, _store(args, "owner", deps))
             else:
                 st.set(args.name, v)
+            print("restart intake to apply")
         else:
             host_problems = []
             hosts = deps.get("hosts")
@@ -169,6 +171,8 @@ def _dispatch(args, home: Path, deps, clock) -> int:
                 print("unset for a run: " + ", ".join(miss), file=sys.stderr)
             return 4 if problems or miss or host_problems else 0
         return 0
+    if cmd == "schema":
+        return _schema_install(args, home, deps)
     if cmd == "tokens":
         store = _store(args, "owner", deps)
         svc = T.TokenService(store, clock)
@@ -226,6 +230,23 @@ def _dispatch(args, home: Path, deps, clock) -> int:
     if cmd == "run":
         return _run(args, home, deps, clock)
     return 2
+
+
+def _schema_install(args, home, deps) -> int:
+    from . import ddl
+    conn = deps.get("schema_conn")
+    if conn is None:
+        try:
+            dsn = config.dsn(home, "owner")
+        except ConfigError as e:
+            raise Refused("no_owner_dsn", e.reason) from None
+        import psycopg
+        conn = psycopg.connect(dsn, connect_timeout=10)
+    try:
+        print("created" if ddl.ensure(conn) else "unchanged")
+    finally:
+        conn.close()
+    return 0
 
 
 def _serve(args, home, deps, clock) -> int:

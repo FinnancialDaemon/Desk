@@ -79,14 +79,30 @@ class SecretFile:
             raise ConfigError("the --file path exists (a secret file is never overwritten or followed through a link)")
 
     def write(self, secret: str) -> None:
+        """Temp file in the same directory (mode 600, exclusive), fsync, then an exclusive hard-link to the final name (atomic; never
+        overwrites) and the temp is removed. On any failure the temp is deleted and the final path is not left behind."""
+        parent = os.path.dirname(self.path)
+        tmp = os.path.join(parent, f".{os.path.basename(self.path)}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
         try:
-            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
         except OSError:
             raise ConfigError("the --file path cannot be created") from None
-        self._made = True
-        with os.fdopen(fd, "w") as f:
-            os.fchmod(f.fileno(), 0o600)
-            f.write(secret + "\n")
+        try:
+            with os.fdopen(fd, "w") as f:
+                os.fchmod(f.fileno(), 0o600)
+                f.write(secret + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            try:
+                os.link(tmp, self.path)
+            except OSError:
+                raise ConfigError("the --file path cannot be created") from None
+            self._made = True
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
     def discard(self) -> None:
         if self._made:

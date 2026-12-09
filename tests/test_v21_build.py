@@ -291,11 +291,11 @@ def test_token_file_errors_never_quote_contents(tmp_path, kind):
 def test_audit_user_reaches_every_name_create_allows(tmp_path, capsys):
     store = MemStore()
     svc = T.TokenService(store, FakeClock(NOW))
-    for user in ("a", "9lives", "a" * 24, "a" * 29):
+    for user in ("a", "9lives", "a" * 24):
         svc.create(f"{user}.desk", "7d")
         code, out, _ = run(tmp_path, "tokens", "audit", "--user", user, "--json", store=store, capsys=capsys)
         assert code == 0 and [r["name"] for r in json.loads(out.out)] == [f"{user}.desk"]
-    assert run(tmp_path, "tokens", "audit", "--user", "a" * 30, "--json", store=store, capsys=capsys)[0] == 2
+    assert run(tmp_path, "tokens", "audit", "--user", "a" * 25, "--json", store=store, capsys=capsys)[0] == 2
 
 
 @pytest.mark.parametrize("url,ok", [("http://feeder.example:8703", False), ("http://10.0.0.5:8703", False), ("https://feeder.example", True),

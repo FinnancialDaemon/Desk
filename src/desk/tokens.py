@@ -17,7 +17,9 @@ PREFIX = "ds"
 SCOPES = frozenset({"submit"})
 MAX_TTL = timedelta(days=90)
 MAX_GRACE = timedelta(days=1)
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,28}\.desk\Z")       # '<user>.desk'; user at most 29 chars (multiuser.md)
+USER_PART = r"[a-z0-9][a-z0-9_-]{0,23}"                              # one user-name rule for create and audit: 1 to 24 chars (owner rule 2026-12-08)
+USER_RE = re.compile(rf"^{USER_PART}\Z")
+NAME_RE = re.compile(rf"^{USER_PART}\.desk\Z")                     # '<user>.desk'
 ID_RE = re.compile(r"^[0-9a-f]{16}\Z")
 SECRET_RE = re.compile(r"^[0-9a-f]{64}\Z")
 TTL_RE = re.compile(r"^([0-9]+)([dhm])\Z")
@@ -75,7 +77,6 @@ def _delivery(deliver, token, rolled_back):
         raise
 
 
-USER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,28}\Z")      # every user part `create` allows (NAME_RE), 1 to 29 chars
 
 
 def audit_user(svc, user, as_json) -> list[dict]:
@@ -83,7 +84,7 @@ def audit_user(svc, user, as_json) -> list[dict]:
     if not as_json or user is None:
         raise AuthError("--user and --json go together")
     if not USER_RE.match(user):
-        raise AuthError("bad user name: [a-z0-9][a-z0-9_-]{0,28}")
+        raise AuthError("bad user name: [a-z0-9][a-z0-9_-]{0,23}")
     now = svc.clock.now().astimezone(timezone.utc)
     calls: dict = {}
     for at, tid, action, _e, _s in svc.store.audit_rows(False, None):
@@ -107,7 +108,7 @@ class TokenService:
     def create(self, name, ttl, admission=None, deliver=None) -> tuple[str, str]:
         """(id, token string). `admission` is called with the number of submit tokens after this one and may refuse (item 4)."""
         if not isinstance(name, str) or not NAME_RE.match(name):
-            raise AuthError("bad token name: '<user>.desk' with a lowercase user of at most 29 characters")
+            raise AuthError("bad token name: '<user>.desk' with a lowercase user of at most 24 characters")
         ttl = parse_ttl(ttl)
         if self.store.name_taken(name):
             raise AuthError(f"a token named {name!r} exists (names are unique, revoked ones included)")

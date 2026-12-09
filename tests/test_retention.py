@@ -77,8 +77,10 @@ def test_cli_prune(tmp_path, capsys):
     deps = {"store": store, "clock": FakeClock(NOW)}
     assert cli.main(["--home", str(tmp_path), "submissions", "prune"], deps) == 4
     assert "retention_days" in capsys.readouterr().err and len(store.list_submissions()) == 1
+    capsys.readouterr()
     cli.main(["--home", str(tmp_path), "settings", "set", "retention_days", "30"], deps)
     cli.main(["--home", str(tmp_path), "settings", "set", "quota_window_hours", "24"], deps)
+    capsys.readouterr()
     assert cli.main(["--home", str(tmp_path), "submissions", "prune", "--dry-run"], deps) == 0
     assert capsys.readouterr().out.strip() == "would delete 1"
     assert cli.main(["--home", str(tmp_path), "submissions", "prune"], deps) == 0
