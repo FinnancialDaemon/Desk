@@ -179,10 +179,16 @@ class TokenService:
         if g > MAX_GRACE:
             raise AuthError("grace too long: the maximum is 1 day")
         now = self.clock.now().astimezone(timezone.utc)
+        # Compute the token lifetime in UTC so a store returning local-tz
+        # timestamps (e.g. America/New_York) cannot shift the delta across a
+        # DST boundary when the two instants fall in different zones.
+        created = row["created_at"].astimezone(timezone.utc)
+        expires = row["expires_at"].astimezone(timezone.utc)
+        lifetime = expires - created
         secret = secrets.token_hex(32)
         with _delivery(deliver, f"{PREFIX}_{row['id']}_{secret}", lambda: self.store.get_token(row["id"])["secret_sha256"] == row["secret_sha256"]):
             self.store.rotate_token_audited(row["id"], _sha(secret), row["secret_sha256"] if g > timedelta(0) else None,
-                                            now + g if g > timedelta(0) else None, now + (row["expires_at"] - row["created_at"]), now)
+                                            now + g if g > timedelta(0) else None, now + lifetime, now)
         return row["id"], f"{PREFIX}_{row['id']}_{secret}"
 
     def audit(self, failed_only: bool = False, limit: int | None = None) -> list:
