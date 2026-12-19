@@ -287,8 +287,12 @@ def from_settings(st) -> "RoleHosts":
         g = lambda f, role=role: st.get(f"host.{role}.{f}")
         name = st.get(f"{role}_host")
         if name == "api":                                              # an api role ignores fields that belong to an agent
+            params = [("model", g("model"))]
+            temp = g("temperature")                                    # optional; unset = the provider's default
+            if temp is not None:
+                params.append(("temperature", float(temp)))
             specs.append(HostSpec(name=name, vendor=st.get(f"{role}_vendor"), endpoint=g("endpoint"), time_limit_seconds=g("time_limit_seconds"),
-                                  credential_file=Path(g("credential_file")), params=(("model", g("model")),)))
+                                  credential_file=Path(g("credential_file")), params=tuple(params)))
             continue
         try:
             command = tuple(shlex.split(g("command")))

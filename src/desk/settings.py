@@ -21,8 +21,8 @@ BOOLS = {"submissions_enabled"}
 HOST_NAMES = ("api", "claude", "agy", "opencode", "hermes")
 HOST_ROLES = ("analyst", "counsel")
 FEEDER_NAMES = ("DataFeeder", "NewsFeeder", "Screener", "Registrar-Hub")
-HOST_FIELDS = ("endpoint", "command", "workdir", "time_limit_seconds", "credential_file", "credential_env", "model")
-HOST_RE = re.compile(r"^host\.(analyst|counsel)\.(endpoint|command|workdir|time_limit_seconds|credential_file|credential_env|model)\Z")
+HOST_FIELDS = ("endpoint", "command", "workdir", "time_limit_seconds", "credential_file", "credential_env", "model", "temperature")
+HOST_RE = re.compile(r"^host\.(analyst|counsel)\.(endpoint|command|workdir|time_limit_seconds|credential_file|credential_env|model|temperature)\Z")
 FEEDER_RE = re.compile(r"^feeder_url\.(DataFeeder|NewsFeeder|Screener|Registrar-Hub)\Z")
 FEEDER_TOKEN_RE = re.compile(r"^feeder_token_file\.(DataFeeder|NewsFeeder|Screener|Registrar-Hub)\Z")
 PRICE_RE = re.compile(r"^price_(in|out)_per_mtok\.([a-z0-9][a-z0-9_-]{0,39})\Z")
@@ -134,6 +134,10 @@ class Settings:
         elif field == "credential_env":
             if not isinstance(value, str) or not ENV_RE.match(value) or BAD_ENV.match(value):
                 raise ConfigError(f"{name} must be an environment variable name")
+        elif field == "temperature":
+            if (not isinstance(value, str) or not DEC_RE.fullmatch(value)
+                    or not Decimal("0") <= Decimal(value) <= Decimal("2")):
+                raise ConfigError(f"{name} must be a decimal string between 0 and 2")
         elif not isinstance(value, str) or not MODEL_RE.match(value):
             raise ConfigError(f"{name} must be a model id")
 
