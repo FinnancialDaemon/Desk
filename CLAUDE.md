@@ -44,3 +44,6 @@ Short answers, say what was not verified. Do not commit or push unless asked.
 - `SecretFile.write`: temp file in the same directory (mode 600, fsync), exclusive hard-link to the final name (never overwrites), temp deleted on any failure; path hardening unchanged.
 - One user-name validator (`tokens.USER_PART`) for `tokens create` and `tokens audit --user`: 1 to 24 chars.
 - `credential_env` deny-list (`settings.BAD_ENV`) widened: TLS-trust, loader, runtime-option (Java, Node, Perl, Ruby, Python), shell-startup, XDG, package-manager, `*_BASE_URL` variables.
+
+## 2026-12-22 evidence (D83, R13-approved)
+Prompt evidence now includes the daily bars table (trusted DataFeeder data, oldest first) and each news item's published_at. No route, CLI, bundle, schema or validator changed. The Toolkit (IF-S21) is still NOT wired into either host adapter.

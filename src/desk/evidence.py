@@ -199,8 +199,15 @@ class HttpEvidenceSource:
     def news(self, symbol):
         s = self._sym(symbol)
         rows = self._list(self._get("nf", f"/v1/tickers/{_q(s)}/news", f"limit={NEWS_ITEMS}"), "items")
-        return [{"title": _text(r.get("title"), NEWS_TITLE), "text": _text(r.get("body"), NEWS_TEXT), "untrusted": True}
-                for r in rows[:NEWS_ITEMS] if isinstance(r, dict)]
+        return [
+            {
+                "title": _text(r.get("title"), NEWS_TITLE),
+                "text": _text(r.get("body"), NEWS_TEXT),
+                "published_at": _text(r.get("published_at"), 40),
+                "untrusted": True,
+            }
+            for r in rows[:NEWS_ITEMS] if isinstance(r, dict)
+        ]
 
     def ideas(self):
         rows = self._list(self._get("sc", "/v1/ideas", "horizon=SWING&limit=200"), "ideas")

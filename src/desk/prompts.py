@@ -33,13 +33,31 @@ def evidence_summary(snap) -> str:
 
 
 def news_block(snap) -> str:
-    items = [{"title": _defang(n["title"]), "text": _defang(n["text"])} for n in snap.news]
+    items = [
+        {"title": _defang(n["title"]), "text": _defang(n["text"]),
+         "published_at": _defang(n.get("published_at", ""))}
+        for n in snap.news
+    ]
     return f"{STANDING}\n{BEGIN}\n{json.dumps(items, ensure_ascii=False)}\n{END}"
+
+
+def bars_table(snap) -> str:
+    """CSV header plus one line per bar, oldest first; Decimals as format(x, 'f'), never float."""
+    lines = ["date,open,high,low,close,volume"]
+    for b in snap.bars:
+        parts = [b["date"].isoformat()]
+        for k in ("open", "high", "low", "close", "volume"):
+            parts.append(format(b[k], "f"))
+        lines.append(",".join(parts))
+    return "\n".join(lines)
 
 
 def analyst_prompt(role_text: str, candidate: dict, snap, feedback: dict | None = None) -> str:
     parts = [role_text, "## Candidate", json.dumps({"symbol": snap.symbol, "origin": candidate["origin"]}), "## Evidence (frozen this run)",
-             evidence_summary(snap), "## News", news_block(snap)]
+             evidence_summary(snap),
+             "## Daily bars (frozen this run, oldest first)",
+             bars_table(snap),
+             "## News", news_block(snap)]
     if feedback:
         parts += ["## Revision requested", json.dumps(feedback, ensure_ascii=False)]
     parts.append("Reply with exactly one JSON object (the AnalystDraft schema in your role file) and nothing else.")
@@ -48,7 +66,11 @@ def analyst_prompt(role_text: str, candidate: dict, snap, feedback: dict | None 
 
 def counsel_prompt(role_text: str, candidate: dict, snap, draft: dict, report: dict, round_: int) -> str:
     parts = [role_text, "## Candidate", json.dumps({"symbol": snap.symbol, "origin": candidate["origin"]}), "## Evidence (frozen this run)",
-             evidence_summary(snap), "## News", news_block(snap), "## Draft under review (model-written, untrusted text)",
+             evidence_summary(snap),
+             "## Daily bars (frozen this run, oldest first)",
+             bars_table(snap),
+             "## News", news_block(snap),
+             "## Draft under review (model-written, untrusted text)",
              json.dumps(draft, ensure_ascii=False), "## Validator report (code)", json.dumps(report, ensure_ascii=False),
              f"This is round {round_}. Reply with exactly one JSON object: "
              f'{{"verdict": "approve|require_changes|reject", "concerns": [{{"severity": "low|medium|high", "text": "..."}}], "round": {round_}}} and nothing else.']

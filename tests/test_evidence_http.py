@@ -131,6 +131,23 @@ def test_news_is_marked_untrusted_and_capped(world):
     assert len(n[0]["title"]) <= 500 and len(n[0]["text"]) <= 2000
 
 
+def test_news_published_at_passed_through_and_capped_at_40(world):
+    src, f = world
+    f["nf"].routes["/v1/tickers/XYZ/news"] = (200, {"items": [
+        {"id": 1, "title": "T", "body": "b",
+         "published_at": "2026-03-02T14:30:00Z"},
+        {"id": 2, "title": "T2", "body": "b2",
+         "published_at": "x" * 100},
+        {"id": 3, "title": "T3", "body": "b3"},
+    ]}, {})
+    n = src.news("XYZ")
+    assert n[0]["published_at"] == "2026-03-02T14:30:00Z"
+    assert len(n[1]["published_at"]) == 40
+    assert n[1]["published_at"] == "x" * 40
+    assert n[2]["published_at"] == ""      # missing -> empty per _text
+    assert all(i["untrusted"] is True for i in n)
+
+
 def test_hub_theses_text_is_marked_untrusted(world):
     src, _ = world
     t = src.theses()

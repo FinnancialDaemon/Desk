@@ -26,7 +26,7 @@ class EvidenceSource(Protocol):
     def quote(self, symbol: str) -> dict | None: ...                # {"price": "..."}
     def earnings(self, symbol: str) -> dict: ...                    # {"known": bool, "date": "YYYY-MM-DD"|None}
     def adjustments(self, symbol: str) -> list[dict]: ...
-    def news(self, symbol: str) -> list[dict]: ...                  # [{"title","text"}] untrusted text
+    def news(self, symbol: str) -> list[dict]: ...                  # [{"title","text","published_at"}] untrusted text
     def benchmark_for(self, symbol: str) -> str: ...
     def ideas(self) -> list[dict]: ...                              # Screener GET /v1/ideas: [{"idea_id","symbol"}], newest first
     def in_universe(self, symbol: str) -> bool: ...
@@ -111,7 +111,14 @@ def build(source: EvidenceSource, symbol: str, bars_n: int = 60) -> Snapshot:
         bars_as_of=datetime(last.year, last.month, last.day, 21, 0, 0, tzinfo=timezone.utc),
         instrument=dict(inst), earnings_known=bool(e.get("known")), earnings_date=ed,
         quote=_d(q["price"], "quote") if q else None, adjustments=tuple(source.adjustments(symbol)),
-        news=tuple({"title": str(n.get("title", "")), "text": str(n.get("text", ""))} for n in source.news(symbol)),
+        news=tuple(
+            {
+                "title": str(n.get("title", "")),
+                "text": str(n.get("text", "")),
+                "published_at": str(n.get("published_at", "")),
+            }
+            for n in source.news(symbol)
+        ),
     )
 
 
