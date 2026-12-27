@@ -212,18 +212,18 @@ class HttpEvidenceSource:
 
     def ideas(self):
         """D85: Screener ideas of BOTH horizon classes (DAY/SHORT 1-3
-        sessions and SWING 5/10/15), each row tagged with its class."""
+        sessions and SWING 5/10/15), each row tagged with its class. One
+        unfiltered read: the Screener tags every row itself, and asking for
+        a horizon value it does not serve must not fail the whole pool."""
+        rows = self._list(self._get("sc", "/v1/ideas", "limit=200"), "ideas")
         out = []
-        for hz in HORIZON_CLASSES:
-            q = f"horizon={_q(hz)}&limit=200"
-            rows = self._list(self._get("sc", "/v1/ideas", q), "ideas")
-            for r in rows:
-                ok = isinstance(r, dict) and "idea_id" in r and "ticker" in r
-                if not ok:
-                    continue
-                row = {"idea_id": str(r["idea_id"]),
-                       "symbol": str(r["ticker"])}
-                out.append({**row, "horizon": hz})
+        for r in rows:
+            ok = isinstance(r, dict) and "idea_id" in r and "ticker" in r
+            if not ok or r.get("horizon_class") not in HORIZON_CLASSES:
+                continue
+            out.append({"idea_id": str(r["idea_id"]),
+                        "symbol": str(r["ticker"]),
+                        "horizon": r["horizon_class"]})
         return out
 
     def theses(self) -> list[dict]:
