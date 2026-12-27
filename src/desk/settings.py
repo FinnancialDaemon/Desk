@@ -21,8 +21,13 @@ BOOLS = {"submissions_enabled"}
 HOST_NAMES = ("api", "claude", "agy", "opencode", "hermes")
 HOST_ROLES = ("analyst", "counsel")
 FEEDER_NAMES = ("DataFeeder", "NewsFeeder", "Screener", "Registrar-Hub")
-HOST_FIELDS = ("endpoint", "command", "workdir", "time_limit_seconds", "credential_file", "credential_env", "model", "temperature")
-HOST_RE = re.compile(r"^host\.(analyst|counsel)\.(endpoint|command|workdir|time_limit_seconds|credential_file|credential_env|model|temperature)\Z")
+HOST_FIELDS = ("endpoint", "command", "workdir", "time_limit_seconds",
+               "credential_file", "credential_var", "credential_env",
+               "ca_cert", "model", "temperature")
+HOST_RE = re.compile(r"^host\.(analyst|counsel)\."
+                     r"(endpoint|command|workdir|time_limit_seconds"
+                     r"|credential_file|credential_var|credential_env"
+                     r"|ca_cert|model|temperature)\Z")
 FEEDER_RE = re.compile(r"^feeder_url\.(DataFeeder|NewsFeeder|Screener|Registrar-Hub)\Z")
 FEEDER_TOKEN_RE = re.compile(r"^feeder_token_file\.(DataFeeder|NewsFeeder|Screener|Registrar-Hub)\Z")
 PRICE_RE = re.compile(r"^price_(in|out)_per_mtok\.([a-z0-9][a-z0-9_-]{0,39})\Z")
@@ -128,9 +133,13 @@ class Settings:
                 ok = False
             if not ok:
                 raise ConfigError(f"{name} must be a command line (executable first)")
-        elif field in ("workdir", "credential_file"):
+        elif field in ("workdir", "credential_file", "ca_cert"):
             if not _abs_path_ok(value):
                 raise ConfigError(f"{name} must be an absolute path (not the root, no ..)")
+        elif field == "credential_var":
+            if not isinstance(value, str) or not ENV_RE.match(value):
+                raise ConfigError(f"{name} must be a KEY=VALUE variable name "
+                                  "of the credential file")
         elif field == "credential_env":
             if not isinstance(value, str) or not ENV_RE.match(value) or BAD_ENV.match(value):
                 raise ConfigError(f"{name} must be an environment variable name")

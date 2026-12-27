@@ -61,6 +61,14 @@ def build(argv=None):
     st = sub.add_parser("settings").add_subparsers(dest="sub", required=True)
     s = st.add_parser("set")
     s.add_argument("name"); s.add_argument("value")
+    dv = st.add_parser("api-host",
+                      help="write the LLM host LLM host wiring (D-12)")
+    dv.add_argument("--credential-file", required=True,
+                    help="mode-600 KEY=VALUE secrets file holding "
+                         "LLM_API_KEY (a path only, never the key)")
+    dv.add_argument("--ca-cert", required=True,
+                    help="CA bundle of the LLM host cert; TLS verify stays on")
+    dv.add_argument("--time-limit", type=int, default=600)
     st.add_parser("show")
     st.add_parser("check")
     tk = sub.add_parser("tokens").add_subparsers(dest="sub", required=True)
@@ -142,6 +150,16 @@ def _dispatch(args, home: Path, deps, clock) -> int:
                 admission.enable_submissions(st, _store(args, "owner", deps))
             else:
                 st.set(args.name, v)
+            print("restart intake to apply")
+        elif args.sub == "api-host":
+            # D-2026-12-26-12: both roles on the LLM host api host; the key is
+            # read at runtime from the credential file, never written here.
+            kv = hosts_mod.api_host_settings(args.credential_file,
+                                           args.ca_cert, args.time_limit)
+            for k, v in kv.items():
+                st.set(k, v)
+            # key names only, never values
+            print("api-host settings written: " + ", ".join(sorted(kv)))
             print("restart intake to apply")
         else:
             host_problems = []

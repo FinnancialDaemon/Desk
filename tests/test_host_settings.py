@@ -2,6 +2,8 @@
 Fake executables and loopback only; no real model, credential or host."""
 import json
 import os
+import shutil
+import subprocess
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -18,7 +20,7 @@ from fakes import FakeHost
 from fixtures import FakeSource, draft
 from memstore import MemStore
 from rig import NOW, bundles, counsel, rig
-from test_hosts import cred, fake_cli, workdir
+from test_hosts import SECRET, cred, fake_cli, workdir
 from test_settings_profile import FULL, fill
 
 FEEDERS = {"DataFeeder": "http://127.0.0.1:8703", "NewsFeeder": "http://127.0.0.1:8701", "Screener": "http://127.0.0.1:8705",
@@ -347,3 +349,83 @@ def test_a_blank_intake_dsn_variable_is_refused(tmp_path, monkeypatch):
     monkeypatch.setenv("DESK_PG_DSN_INTAKE", "  \n")
     with pytest.raises(ConfigError, match="DESK_PG_DSN_INTAKE"):
         config.dsn(tmp_path, "intake")
+
+
+# --- LLM host wiring (D-2026-12-26-12) ----------------------------------
+def test_new_host_fields_validate(tmp_path):
+    st, _ = host_settings(tmp_path)
+    st.set("host.analyst.credential_var", "LLM_API_KEY")
+    st.set("host.analyst.ca_cert", "/etc/ssl/certs/ca.crt")
+    again = S.Settings(tmp_path)
+    assert again.get("host.analyst.credential_var") == "LLM_API_KEY"
+    assert again.get("host.analyst.ca_cert") == "/etc/ssl/certs/ca.crt"
+    bad = [("host.analyst.credential_var", "a b"),
+           ("host.analyst.ca_cert", "relative"),
+           ("host.counsel.credential_var", ""),
+           ("host.counsel.ca_cert", "/x/../y")]
+    for k, v in bad:
+        with pytest.raises(ConfigError):
+            st.set(k, v)
+
+
+def test_api_host_preset_writes_base_url_models_and_env_key(tmp_path):
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl not available")
+    envf = tmp_path / "hermes.env"
+    envf.write_text("LLM_API_KEY=" + SECRET + "\n")
+    envf.chmod(0o600)
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
+                    "-nodes", "-keyout", str(tmp_path / "k.pem"),
+                    "-out", str(tmp_path / "ca.crt"), "-days", "1",
+                    "-subj", "/CN=localhost"], check=True, capture_output=True)
+    ks = H.api_host_settings(str(envf), str(tmp_path / "ca.crt"), 300)
+    assert ks["host.analyst.endpoint"] == H.LLM_CHAT_ENDPOINT
+    assert ks["host.counsel.endpoint"] == H.LLM_CHAT_ENDPOINT
+    assert ks["host.analyst.credential_var"] == "LLM_API_KEY"
+    assert ks["host.counsel.credential_var"] == "LLM_API_KEY"
+    assert ks["analyst_vendor"] != ks["counsel_vendor"]  # same_vendor ok
+    st = S.Settings(tmp_path)
+    for k, v in ks.items():
+        st.set(k, v)                              # every preset key validates
+    for n, u in FEEDERS.items():
+        st.set(f"feeder_url.{n}", u)
+    rh = H.from_settings(st)
+    for role, model in H.DEFAULT_MODELS.items():      # Desk default models
+        s = rh.hosts[role].spec
+        assert s.name == "api" and dict(s.params)["model"] == model
+        assert s.credential_var == "LLM_API_KEY"
+        assert s.ca_cert == str(tmp_path / "ca.crt")
+    assert rh.hosts["analyst"].credential.reveal() == SECRET
+
+
+def test_api_role_reads_the_key_from_a_key_value_secrets_file(tmp_path):
+    st, _ = host_settings(tmp_path)
+    envf = tmp_path / "hermes.env"
+    envf.write_text("OTHER=1\nLLM_API_KEY=" + SECRET + "\n")
+    envf.chmod(0o600)
+    st.set("host.counsel.credential_file", str(envf))
+    st.set("host.counsel.credential_var", "LLM_API_KEY")
+    rh = H.from_settings(st)
+    c = rh.hosts["counsel"].credential
+    assert c.reveal() == SECRET and repr(c) == "Credential(***)"
+
+
+def test_cli_settings_api_host_writes_keys_not_the_secret(tmp_path, capsys):
+    envf = tmp_path / ".env"
+    envf.write_text("LLM_API_KEY=" + SECRET + "\n")
+    envf.chmod(0o600)
+    ca = tmp_path / "ca.crt"
+    ca.write_text("pem\n")
+    code = cli.main(["--home", str(tmp_path), "settings", "api-host",
+                     "--credential-file", str(envf), "--ca-cert", str(ca),
+                     "--time-limit", "120"], {"store": MemStore()})
+    assert code == 0
+    out = capsys.readouterr().out
+    assert SECRET not in out
+    assert SECRET not in (tmp_path / "settings.json").read_text()
+    st = S.Settings(tmp_path)
+    assert st.get("analyst_host") == st.get("counsel_host") == "api"
+    assert st.get("host.analyst.endpoint") == H.LLM_CHAT_ENDPOINT
+    assert st.get("host.counsel.credential_var") == "LLM_API_KEY"
+    assert st.get("host.analyst.ca_cert") == str(ca)
+    assert st.get("host.analyst.time_limit_seconds") == 120

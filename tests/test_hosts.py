@@ -3,7 +3,10 @@ The usage format of each real CLI is NOT verified: the adapters read one documen
 import json
 import logging
 import os
+import shutil
+import ssl
 import stat
+import subprocess
 import sys
 import threading
 from datetime import timedelta
@@ -13,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from desk import creds
 from desk import hosts as H
 from desk.errors import ConfigError, Refused
 from fixtures import FakeSource, draft
@@ -494,6 +498,91 @@ def test_negative_or_non_finite_cost_and_tokens_are_unreadable_usage(tmp_path, f
     assert r.usage.cost is None and h.reports_usage is True        # tokens only: the owner's price decides (see test_host_settings)
     t, u, _ = H.parse_envelope(json.dumps({"result": "x", "usage": {"input_tokens": -3, "output_tokens": 2}, "total_cost_usd": bad}))
     assert u is None or (u.tokens_in is None and u.cost is None)
+
+
+# --- LLM host wiring (D-2026-12-26-12): env-file credential + CA cert --------
+def fakehttps(tmp_path, replies):
+    """Loopback HTTPS server, fresh self-signed cert; returns (Fake, ca)."""
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl not available")
+    d = Path(tmp_path) / "tls"
+    d.mkdir(exist_ok=True)
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
+                    "-nodes", "-keyout", str(d / "k.pem"),
+                    "-out", str(d / "ca.crt"), "-days", "1",
+                    "-subj", "/CN=localhost"], check=True, capture_output=True)
+    f = Fake(replies)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(str(d / "ca.crt"), str(d / "k.pem"))
+    f.srv.socket = ctx.wrap_socket(f.srv.socket, server_side=True)
+    f.url = f"https://localhost:{f.srv.server_address[1]}/v1/chat/completions"
+    return f, d / "ca.crt"
+
+
+def test_api_host_constants_match_the_provider_doc():
+    assert H.LLM_BASE_URL == "https://<LLM_HOST>/v1"
+    assert H.LLM_CHAT_ENDPOINT == H.LLM_BASE_URL + "/chat/completions"
+    assert H.LLM_CREDENTIAL_VAR == "LLM_API_KEY"
+    assert H.DEFAULT_MODELS["analyst"] == "mistral-large-4"
+
+
+def test_env_credential_hardening_and_masking(tmp_path):
+    f = Path(tmp_path) / "hermes.env"
+    f.write_text('LLM_API_KEY="' + SECRET + '"\nOTHER=1\n')
+    f.chmod(0o600)
+    c = creds.load_env_credential(f, "LLM_API_KEY")
+    assert c.reveal() == SECRET and repr(c) == "Credential(***)"
+    f.chmod(0o644)
+    with pytest.raises(ConfigError):
+        creds.load_env_credential(f, "LLM_API_KEY")
+    f.chmod(0o600)
+    with pytest.raises(ConfigError):
+        creds.load_env_credential(f, "MISSING")
+    with pytest.raises(ConfigError):
+        creds.load_env_credential(f, "not a name")
+    f.write_text("LLM_API_KEY=\n")
+    with pytest.raises(ConfigError):
+        creds.load_env_credential(f, "LLM_API_KEY")
+
+
+def test_api_host_reads_bearer_from_a_key_value_file(tmp_path, fakehttp):
+    f = fakehttp([OK_API])
+    envf = Path(tmp_path) / "hermes.env"
+    envf.write_text("OTHER=1\nLLM_API_KEY=" + SECRET + "\n")
+    envf.chmod(0o600)
+    h = H.build_host(api_spec(tmp_path, f.url, credential_file=envf,
+                              credential_var="LLM_API_KEY"))
+    r = h.run_session("analyst", "api-host-analyst", "p", None)
+    assert r.text == "hello"
+    assert f.seen[0]["headers"]["Authorization"] == "Bearer " + SECRET
+
+
+def test_api_host_ca_cert_verifies_a_self_signed_endpoint(tmp_path):
+    f, ca = fakehttps(tmp_path, [OK_API])
+    try:
+        h = H.build_host(api_spec(tmp_path, f.url, ca_cert=str(ca)))
+        r = h.run_session("analyst", "api-host-analyst", "p", None)
+        assert r.text == "hello"
+    finally:
+        f.close()
+
+
+def test_api_host_without_ca_cert_fails_the_self_signed_endpoint(tmp_path):
+    f, _ca = fakehttps(tmp_path, [OK_API])
+    try:
+        with pytest.raises(H.HostStop) as e:
+            H.build_host(api_spec(tmp_path, f.url)).run_session(
+                "analyst", "v", "p", None)
+        assert e.value.stop_reason == "host_failed"
+        assert SECRET not in str(e.value)
+    finally:
+        f.close()
+
+
+def test_api_host_ca_cert_file_must_load(tmp_path, fakehttp):
+    with pytest.raises(ConfigError):
+        H.build_host(api_spec(tmp_path, fakehttp([OK_API]).url,
+                              ca_cert=str(tmp_path / "nope.crt")))
 
 
 def test_api_redirect_is_not_followed(tmp_path):

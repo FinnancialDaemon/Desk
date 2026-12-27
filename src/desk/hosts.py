@@ -22,6 +22,7 @@ import os
 import re
 import shlex
 import signal
+import ssl
 import subprocess
 import urllib.error
 import urllib.parse
@@ -30,7 +31,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from .creds import load_credential, scrub, tool_env
+from .creds import load_credential, load_env_credential, scrub, tool_env
 from .errors import ConfigError, Refused
 from .host import HostResult, HostStop, Usage
 
@@ -45,6 +46,12 @@ ROLES = ("analyst", "counsel")
 # only from its mode-600 file path: no key in code, logs or commits.
 DEFAULT_MODELS = {"analyst": "mistral-large-4", "counsel": "ergo"}
 RADAR_MODEL = "nemotron-3-super-120b"          # optional long-context evidence/radar passes
+# The LLM host base URL (the owner's provider notes) and the chat endpoint the `api`
+# host posts to; the API key itself is never in code: credential_var names
+# the KEY=VALUE line of the credential file that is read at runtime.
+LLM_BASE_URL = "https://<LLM_HOST>/v1"
+LLM_CHAT_ENDPOINT = LLM_BASE_URL + "/chat/completions"
+LLM_CREDENTIAL_VAR = "LLM_API_KEY"
 FEEDER_NAMES = ("DataFeeder", "NewsFeeder", "Screener", "Registrar-Hub")
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 RATE_RE = re.compile(r"rate[_ -]?limit|too many requests|\b429\b", re.I)
@@ -61,7 +68,11 @@ class HostSpec:
     workdir: Path | None = None                  # agent: skills, MCP config, system prompt live here
     time_limit_seconds: int | None = None
     credential_file: Path | None = None          # mode 600, the Desk OS user's
+    credential_var: str | None = None            # KEY=VALUE secrets file:
+                                                 # read this line at runtime
     credential_env: str | None = None            # agent: the one variable the child gets the credential in (optional)
+    ca_cert: str | None = None                   # api: endpoint CA bundle;
+                                                 # TLS verify stays ON
     params: tuple = ()                           # ((key, value), ...): sent in the api body; hashed for an agent
 
 
@@ -147,7 +158,11 @@ class _Base:
         self._secret = None
         self.credential = None
         if spec.credential_file is not None:
-            self.credential = load_credential(Path(spec.credential_file))
+            if spec.credential_var:
+                self.credential = load_env_credential(
+                    Path(spec.credential_file), spec.credential_var)
+            else:
+                self.credential = load_credential(Path(spec.credential_file))
             self._secret = self.credential.reveal()
 
     def describe(self) -> dict:
@@ -217,8 +232,20 @@ class ApiHost(_Base):
             json.dumps(self.params)
         except (TypeError, ValueError):
             raise ConfigError("host api parameters must be JSON values") from None
-        # direct to the allow-listed endpoint: no proxy, and a redirect is an error (it could leave the allow-list)
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+        # direct to the allow-listed endpoint: no proxy, and a redirect is
+        # an error (it could leave the allow-list). ca_cert (e.g. the LLM host
+        # internal CA): verification stays CERT_REQUIRED, never disabled.
+        handlers = [urllib.request.ProxyHandler({}), _NoRedirect()]
+        if spec.ca_cert:
+            try:
+                ctx = ssl.create_default_context(cafile=str(spec.ca_cert))
+            except (OSError, ssl.SSLError):
+                raise ConfigError(
+                    "host api: the ca_cert file cannot be loaded; "
+                    "TLS verify is never disabled") from None
+            assert ctx.verify_mode == ssl.CERT_REQUIRED
+            handlers.append(urllib.request.HTTPSHandler(context=ctx))
+        self._opener = urllib.request.build_opener(*handlers)
 
     def run_session(self, role: str, vendor: str, prompt: str, tools) -> HostResult:
         s = self.spec
@@ -302,8 +329,12 @@ def from_settings(st) -> "RoleHosts":
             temp = g("temperature")                                    # optional; unset = the provider's default
             if temp is not None:
                 params.append(("temperature", float(temp)))
-            specs.append(HostSpec(name=name, vendor=st.get(f"{role}_vendor"), endpoint=g("endpoint"), time_limit_seconds=g("time_limit_seconds"),
-                                  credential_file=Path(g("credential_file")), params=tuple(params)))
+            specs.append(HostSpec(name=name, vendor=st.get(f"{role}_vendor"),
+                                  endpoint=g("endpoint"),
+                                  time_limit_seconds=g("time_limit_seconds"),
+                                  credential_file=Path(g("credential_file")),
+                                  credential_var=g("credential_var"),
+                                  ca_cert=g("ca_cert"), params=tuple(params)))
             continue
         try:
             command = tuple(shlex.split(g("command")))
@@ -312,8 +343,28 @@ def from_settings(st) -> "RoleHosts":
         specs.append(HostSpec(
             name=name, vendor=st.get(f"{role}_vendor"), endpoint=g("endpoint"), command=command, workdir=Path(g("workdir")),
             time_limit_seconds=g("time_limit_seconds"), credential_file=Path(g("credential_file")) if g("credential_file") else None,
+            credential_var=g("credential_var"),
             credential_env=g("credential_env"), params=(("model", model),)))
     return RoleHosts(*specs)
+
+
+def api_host_settings(credential_file, ca_cert, time_limit_seconds=600) -> dict:
+    """The D-2026-12-26-12 wiring as settings keys: both roles on the LLM host
+    `api` host (endpoint above, models from DEFAULT_MODELS), the key read at
+    runtime from `credential_file`'s LLM_API_KEY line, TLS verified against
+    `ca_cert`. Returns the key/value dict; nothing is stored or defaulted
+    here (`desk settings api-host` writes it via Settings.set)."""
+    out: dict = {}
+    for role in ROLES:
+        out[f"{role}_host"] = "api"
+        # vendors must differ (same_vendor): one provider, two role ids
+        out[f"{role}_vendor"] = f"api-host-{role}"
+        out[f"host.{role}.endpoint"] = LLM_CHAT_ENDPOINT
+        out[f"host.{role}.credential_file"] = str(credential_file)
+        out[f"host.{role}.credential_var"] = LLM_CREDENTIAL_VAR
+        out[f"host.{role}.ca_cert"] = str(ca_cert)
+        out[f"host.{role}.time_limit_seconds"] = time_limit_seconds
+    return out
 
 
 def feeders_from_settings(st) -> dict:

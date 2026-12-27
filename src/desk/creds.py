@@ -46,6 +46,40 @@ def load_credential(path: Path) -> Credential:
     return Credential(secret)
 
 
+ENV_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+
+
+def load_env_credential(path: Path, var: str) -> Credential:
+    """The credential as the named KEY=VALUE line of a secrets file (e.g.
+    LLM_API_KEY in ~/.hermes/.env): same hardening as load_credential
+    (regular file, no link, owned by this user, mode 600); the value is
+    read at runtime and never printed."""
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", var or ""):
+        raise ConfigError("the credential variable name is not a valid name")
+    p = Path(path)
+    try:
+        st = os.lstat(p)
+    except OSError:
+        raise ConfigError("the credential file does not exist") from None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise ConfigError("the credential file must be a regular file")
+    if st.st_uid != os.geteuid():
+        raise ConfigError("the credential file is not owned by this user")
+    if stat.S_IMODE(st.st_mode) != 0o600:
+        raise ConfigError("the credential file must be mode 600")
+    for line in p.read_text().splitlines():
+        m = ENV_LINE.match(line.strip())
+        if m and m.group(1) == var:
+            value = m.group(2).strip()
+            if (len(value) >= 2 and value[0] == value[-1]
+                    and value[0] in ("'", '"')):
+                value = value[1:-1]
+            if not value:
+                raise ConfigError(f"the credential file holds an empty {var}")
+            return Credential(value)
+    raise ConfigError(f"the credential file holds no {var} line")
+
+
 def tool_env(environ: dict) -> dict:
     """The environment of the tool process: an allow-list. No credential, no DSN, no token variable can get through."""
     return {k: v for k, v in environ.items() if k in SAFE_ENV}
