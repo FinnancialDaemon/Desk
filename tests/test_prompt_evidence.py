@@ -127,6 +127,17 @@ def test_bars_table_is_outside_untrusted_markers():
 
 # --- 1d: role-file language ---
 
+def test_prompts_name_both_horizon_classes_and_their_windows_d85():
+    """D85: the evidence summary tells both roles the two graded horizon
+    classes and their session windows."""
+    snap = snapshot(FakeSource())
+    a, c = _both_prompts(snap)
+    for p in (a, c):
+        assert "D85" in p
+        assert "DAY/SHORT 1/2/3 sessions" in p
+        assert "SWING 5/10/15 sessions" in p
+
+
 def test_role_files_have_no_readonly_tools_and_keep_bans():
     a = prompts.load_role("analyst")
     c = prompts.load_role("counsel")
@@ -134,6 +145,8 @@ def test_role_files_have_no_readonly_tools_and_keep_bans():
     assert "You have read-only tools" not in c
     # derived-field ban
     assert "risk/reward" in a
+    # D85: the horizon grades are code-computed too, the role file says so
+    assert "horizon grades" in a
     # decimal discipline
     assert "decimal STRING" in a
     # discard discipline

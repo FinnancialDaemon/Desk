@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from .canon import q6
+from .validator import HORIZON_CLASSES, HORIZON_SESSIONS
 
 ROLE_DIR = Path(__file__).parent / "agents"
 BEGIN, END = "<<<UNTRUSTED_NEWS_BEGIN>>>", "<<<UNTRUSTED_NEWS_END>>>"
@@ -21,13 +22,26 @@ def _defang(text: str) -> str:
     return text.replace(BEGIN, "[marker removed]").replace(END, "[marker removed]")
 
 
+def _horizons_line() -> str:
+    """D85: every idea is graded for both classes; name them with their
+    session windows so the plan's time_stop lands in one of them."""
+    parts = []
+    for hz in HORIZON_CLASSES:
+        w = "/".join(str(s) for s in HORIZON_SESSIONS[hz])
+        parts.append(f"{hz} {w} sessions")
+    return "; ".join(parts)
+
+
 def evidence_summary(snap) -> str:
     atr, adv = snap.atr_pct_15(), snap.avg_dollar_volume()
     lines = [f"symbol: {snap.symbol}", f"benchmark: {snap.benchmark}", f"plan_date (last bar): {snap.plan_date.isoformat()}",
              f"last_close: {snap.reference_price}", f"atr_pct_15: {'n/a' if atr is None else q6(atr)}",
              f"avg_dollar_volume_20: {'n/a' if adv is None else q6(adv)}",
              f"earnings: {'unknown' if not snap.earnings_known else (snap.earnings_date.isoformat() if snap.earnings_date else 'none scheduled')}",
-             f"instrument: {snap.instrument.get('kind')}", "Server URLs you may cite as evidence (a reference to any other URL fails validation):"]
+             f"instrument: {snap.instrument.get('kind')}",
+             f"horizons (D85, both graded): {_horizons_line()}",
+             "Server URLs you may cite as evidence (a reference to any other "
+             "URL fails validation):"]
     lines += [f"  {u}" for u in sorted(snap.served)]
     return "\n".join(lines)
 

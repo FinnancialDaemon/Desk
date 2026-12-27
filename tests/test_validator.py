@@ -18,9 +18,37 @@ def test_good_draft_passes_every_rule_and_derives_numbers():
     rep = V.validate(draft(), SNAP, PROF)
     assert rep["valid"] is True and all(r["passed"] for r in rep["rules"])
     assert set(rules(rep)) == {f"V{i}" for i in range(1, 13) if i != 12} | {"V12"}
-    assert rep["derived"] == {"expected_profit_pct": "8.000000", "max_risk_pct": "4.000000", "risk_reward": "2.000000",
-                              "horizon_sessions": 7, "reference_price": "100"}
+    hg = [{"horizon": "DAY/SHORT", "window_sessions": [1, 2, 3],
+           "decides": False},
+          {"horizon": "SWING", "window_sessions": [5, 10, 15],
+           "decides": True}]
+    want = {"expected_profit_pct": "8.000000", "max_risk_pct": "4.000000",
+            "risk_reward": "2.000000", "horizon_sessions": 7,
+            "reference_price": "100", "horizon_grades": hg}
+    assert rep["derived"] == want
     assert rep["profile_hash"] == PROF.hash and rep["bars_as_of"] == "2026-03-02T21:00:00Z"
+
+
+def test_dual_horizon_grades_and_short_wins_on_1_to_3_day_trades():
+    """D85 + D-2026-12-26-21: two grades per idea; on a 1-3 day trade the
+    DAY/SHORT grade decides, otherwise SWING."""
+    from desk import calendar as cal
+    t2 = cal.add_sessions(SNAP.plan_date, 2).isoformat()
+    v1 = cal.add_sessions(SNAP.plan_date, 1).isoformat()
+    d = draft(time_stop_date=t2, entry_valid_until=v1)
+    rep = V.validate(d, SNAP, PROF)
+    assert rep["valid"] and rep["derived"]["horizon_sessions"] == 2
+    g = {x["horizon"]: x for x in rep["derived"]["horizon_grades"]}
+    assert set(g) == {"DAY/SHORT", "SWING"}
+    day = {"horizon": "DAY/SHORT", "window_sessions": [1, 2, 3],
+           "decides": True}
+    assert g["DAY/SHORT"] == day
+    assert g["SWING"]["decides"] is False
+    assert g["SWING"]["window_sessions"] == [5, 10, 15]
+    t7 = cal.add_sessions(SNAP.plan_date, 7).isoformat()
+    rep = V.validate(draft(time_stop_date=t7), SNAP, PROF)
+    g = {x["horizon"]: x for x in rep["derived"]["horizon_grades"]}
+    assert g["SWING"]["decides"] is True and g["DAY/SHORT"]["decides"] is False
 
 
 def test_discard_draft_is_valid_without_derived():
@@ -99,7 +127,10 @@ def test_each_rule_passes_on_its_passing_case_at_the_boundary():
 
 
 def test_v12_any_derived_name_anywhere_fails_even_nested():
-    for name in ("expected_profit_pct", "max_risk_pct", "risk_reward", "horizon_sessions", "reference_price", "bars_as_of"):
+    names = ("expected_profit_pct", "max_risk_pct", "risk_reward",
+             "horizon_sessions", "reference_price", "bars_as_of",
+             "horizon_grades")
+    for name in names:
         d = draft()
         d["plan"][name] = "1"
         rep = V.validate(d, SNAP, PROF)

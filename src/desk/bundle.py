@@ -33,7 +33,13 @@ def filed_body(raw: dict | None, report: dict) -> dict:
 def build(idea: dict, drafts: list[dict], verdicts: list[dict], thesis: dict | None) -> dict:
     """idea: {idea_id, origin, symbol, benchmark, plan_date, bars_as_of, visibility}.
     drafts: [{n, body, validator}] in order; verdicts: [{draft_n, round, verdict, concerns}];
-    thesis: None or {draft_n, approved, snapshot: {reference_price, bars_as_of}}; plan, derived and evidence come from the draft."""
+    thesis: None or {draft_n, approved,
+                    snapshot: {reference_price, bars_as_of}};
+    plan, derived and evidence come from the draft.
+    D85: the filed derived carries horizon_grades, one grade per horizon
+    class (DAY/SHORT 1-3, SWING 5/10/15); Registrar-Hub stores one
+    idea_grade row per class from it (separate repo, follow-up;
+    D-2026-12-26-21 short-wins)."""
     iid = idea["idea_id"]
     if not drafts:
         raise DeskError("a bundle needs at least one draft")

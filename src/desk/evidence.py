@@ -16,6 +16,7 @@ from urllib.parse import quote as _q, urlsplit
 from .settings import _abs_path_ok, _url_ok
 from .creds import Credential, load_credential
 from .errors import ConfigError, FeederError, NotFound
+from .validator import HORIZON_CLASSES
 
 SERVICES = ("df", "nf", "sc", "hub")
 SYMBOL_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}\Z")
@@ -210,8 +211,20 @@ class HttpEvidenceSource:
         ]
 
     def ideas(self):
-        rows = self._list(self._get("sc", "/v1/ideas", "horizon=SWING&limit=200"), "ideas")
-        return [{"idea_id": str(r["idea_id"]), "symbol": str(r["ticker"])} for r in rows if isinstance(r, dict) and "idea_id" in r and "ticker" in r]
+        """D85: Screener ideas of BOTH horizon classes (DAY/SHORT 1-3
+        sessions and SWING 5/10/15), each row tagged with its class."""
+        out = []
+        for hz in HORIZON_CLASSES:
+            q = f"horizon={_q(hz)}&limit=200"
+            rows = self._list(self._get("sc", "/v1/ideas", q), "ideas")
+            for r in rows:
+                ok = isinstance(r, dict) and "idea_id" in r and "ticker" in r
+                if not ok:
+                    continue
+                row = {"idea_id": str(r["idea_id"]),
+                       "symbol": str(r["ticker"])}
+                out.append({**row, "horizon": hz})
+        return out
 
     def theses(self) -> list[dict]:
         """S13 public thesis summaries (what is already published). Text of other authors: marked untrusted."""

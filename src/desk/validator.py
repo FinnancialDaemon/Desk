@@ -12,20 +12,49 @@ from .draft import DraftError, check_schema, forbidden_names
 from .profile import MAX_TIME_STOP_SESSIONS, Profile
 from .snapshot import Snapshot
 
-DERIVED_KEYS = ("expected_profit_pct", "max_risk_pct", "risk_reward", "horizon_sessions", "reference_price")
+# D85 (2026-12-26): every idea is graded for BOTH horizon classes, each
+# grade carrying its class and session window. D-2026-12-26-21: when the
+# two grades disagree on a 1-3 day trade, the DAY/SHORT grade wins.
+DAY_SHORT, SWING = "DAY/SHORT", "SWING"
+HORIZON_CLASSES = (DAY_SHORT, SWING)
+# session windows per class: DAY/SHORT = 1-3 sessions, SWING = 5/10/15
+HORIZON_SESSIONS = {DAY_SHORT: (1, 2, 3), SWING: (5, 10, 15)}
+# FOLLOW-UP (separate repo, not edited here): Registrar's hub_bundle.py
+# DERIVED_KEYS/IDEA_KEYS and the idea_grade table must accept
+# "horizon_grades" and store one row per horizon class (D85).
+DERIVED_KEYS = ("expected_profit_pct", "max_risk_pct", "risk_reward",
+                "horizon_sessions", "reference_price", "horizon_grades")
 
 
 def _d(s):
     return Decimal(s)
 
 
+def horizon_grades(n_sessions: int) -> list[dict]:
+    """D85: the two horizon grades of a plan, one per class, each with its
+    session window. D-2026-12-26-21: on a 1-3 day trade the DAY/SHORT grade
+    decides when the two disagree (short wins)."""
+    short = HORIZON_SESSIONS[DAY_SHORT]
+    deciding = DAY_SHORT if n_sessions in short else SWING
+    out = []
+    for hz in HORIZON_CLASSES:
+        g = {"horizon": hz, "window_sessions": list(HORIZON_SESSIONS[hz])}
+        g["decides"] = hz == deciding
+        out.append(g)
+    return out
+
+
 def derive(plan: dict, snap: Snapshot, plan_date: date) -> dict:
     """The computed fields (never from a model). Same formulas as Registrar-Hub's recomputation."""
     entry, stop, target = _d(plan["entry_price"]), _d(plan["stop_price"]), _d(plan["target_price"])
-    return {"expected_profit_pct": q6(pct(target - entry, entry)), "max_risk_pct": q6(pct(entry - stop, entry)),
-            "risk_reward": q6(CTX.divide(target - entry, entry - stop)),
-            "horizon_sessions": cal.sessions_between(plan_date, date.fromisoformat(plan["time_stop_date"])),
-            "reference_price": str(snap.reference_price)}
+    tstop = date.fromisoformat(plan["time_stop_date"])
+    n = cal.sessions_between(plan_date, tstop)
+    d = {"expected_profit_pct": q6(pct(target - entry, entry)),
+         "max_risk_pct": q6(pct(entry - stop, entry)),
+         "risk_reward": q6(CTX.divide(target - entry, entry - stop)),
+         "horizon_sessions": n, "reference_price": str(snap.reference_price)}
+    d["horizon_grades"] = horizon_grades(n)
+    return d
 
 
 def _r(rule, passed, detail):

@@ -48,6 +48,23 @@ def test_system_idea_approved_is_filed_once_and_marked_processed(tmp_path):
     assert again.candidates == 0 and len(bundles(tmp_path)) == 1
 
 
+def test_both_horizon_classes_picked_and_filed_with_two_grades(tmp_path):
+    """D85: ideas of both classes are candidates; every filed thesis's
+    derived carries the two horizon grades with exactly one deciding."""
+    ideas = [{"idea_id": "i1", "symbol": "XYZ", "horizon": "DAY/SHORT"},
+             {"idea_id": "i2", "symbol": "XYZ", "horizon": "SWING"}]
+    job, store, st, host, _ = rig(tmp_path, source=FakeSource(ideas=ideas))
+    res = job.run("real", "scheduler")
+    assert res.candidates == 2 and set(res.outcomes) == {"scr:i1", "scr:i2"}
+    assert len(bundles(tmp_path)) == 2
+    for b in bundles(tmp_path):
+        hg = b["bundle"]["thesis"]["derived"]["horizon_grades"]
+        assert {g["horizon"] for g in hg} == {"DAY/SHORT", "SWING"}
+        assert sum(1 for g in hg if g["decides"]) == 1
+        # 7 sessions: not a 1-3 day trade, so SWING decides (D-2026-12-26-21)
+        assert next(g for g in hg if g["decides"])["horizon"] == "SWING"
+
+
 def test_discard_is_filed_without_verdict_or_thesis(tmp_path):
     job, store, st, host, src = rig(tmp_path, analyst=[json.dumps({"decision": "DISCARD", "reasons": ["no setup"]})])
     res = job.run("real", "scheduler")

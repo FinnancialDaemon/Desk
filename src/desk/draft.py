@@ -17,7 +17,10 @@ PLAN_REQUIRED = {"ticker", "entry_price", "entry_zone", "entry_valid_until", "st
 PLAN_TEXT = {"invalidation", "rationale"}
 PLAN_LISTS = {"entry_conditions", "exit_conditions"}
 PLAN_KEYS = PLAN_REQUIRED | PLAN_TEXT | PLAN_LISTS
-DERIVED_NAMES = {"expected_profit_pct", "max_risk_pct", "risk_reward", "horizon_sessions", "reference_price", "bars_as_of"}
+# D85: the two horizon grades are code-computed too, never from a model
+DERIVED_NAMES = {"expected_profit_pct", "max_risk_pct", "risk_reward",
+                 "horizon_sessions", "reference_price", "bars_as_of",
+                 "horizon_grades"}
 EARNINGS = ("NONE", "CONTAINED", "UNKNOWN")
 SEVERITIES = ("low", "medium", "high")
 VERDICTS = ("approve", "require_changes", "reject")

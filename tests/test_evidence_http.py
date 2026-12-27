@@ -23,7 +23,9 @@ class Fake:
         class H(BaseHTTPRequestHandler):
             def _go(self):
                 outer.seen.append((self.command, self.path, self.headers.get("Authorization")))
-                key = self.path.split("?")[0]
+                key = self.path
+                if key not in outer.routes:
+                    key = self.path.split("?")[0]
                 status, body, hdr = outer.routes.get(key, (404, {"code": "not_found"}, {}))
                 data = body if isinstance(body, bytes) else json.dumps(body).encode()
                 self.send_response(status)
@@ -159,10 +161,22 @@ def test_universe_from_active_profile_enabled_pipelines_only(world):
     assert src.in_universe("XYZ") and not src.in_universe("LTONLY") and not src.in_universe("ZZZ")
 
 
-def test_ideas_use_ticker_as_symbol_swing_only(world):
+def test_ideas_cover_both_horizon_classes_d85(world):
+    """D85: /v1/ideas is queried for DAY/SHORT (1-3 sessions) and SWING
+    (5/10/15); ticker becomes symbol and each row keeps its class."""
     src, f = world
-    assert src.ideas() == [{"idea_id": "i1", "symbol": "XYZ"}, {"idea_id": "i2", "symbol": "AAA"}]
-    assert "horizon=SWING" in f["sc"].seen[0][1]
+    f["sc"].routes["/v1/ideas?horizon=DAY/SHORT&limit=200"] = \
+        (200, {"ideas": [{"idea_id": "i9", "ticker": "QQQ"}]}, {})
+    f["sc"].routes["/v1/ideas?horizon=SWING&limit=200"] = \
+        (200, {"ideas": [{"idea_id": "i1", "ticker": "XYZ"},
+                         {"idea_id": "i2", "ticker": "AAA"}]}, {})
+    want = [{"idea_id": "i9", "symbol": "QQQ", "horizon": "DAY/SHORT"},
+            {"idea_id": "i1", "symbol": "XYZ", "horizon": "SWING"},
+            {"idea_id": "i2", "symbol": "AAA", "horizon": "SWING"}]
+    assert src.ideas() == want
+    qs = [p for _, p, _ in f["sc"].seen]
+    assert any("horizon=DAY/SHORT" in q for q in qs)
+    assert any("horizon=SWING" in q for q in qs)
 
 
 def test_redirect_is_refused_and_not_followed(world):

@@ -31,7 +31,14 @@ class Toolkit:
         if name == "list_ideas":
             if args:
                 raise ToolError("list_ideas takes no arguments")
-            return {"ideas": [{"idea_id": str(i.get("idea_id")), "symbol": str(i.get("symbol"))} for i in self._source.ideas()]}
+            ideas = []
+            for i in self._source.ideas():      # D85: rows carry their class
+                row = {"idea_id": str(i.get("idea_id")),
+                       "symbol": str(i.get("symbol"))}
+                if i.get("horizon"):
+                    row["horizon"] = str(i["horizon"])
+                ideas.append(row)
+            return {"ideas": ideas}
         if set(args) - {"symbol", "n"} or not isinstance(args.get("symbol"), str) or not SYMBOL_RE.fullmatch(args["symbol"]):
             raise ToolError("arguments: {symbol: TICKER}")
         s = args["symbol"]
