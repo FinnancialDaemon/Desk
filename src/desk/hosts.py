@@ -11,7 +11,8 @@ What each adapter guarantees, and nothing else:
 - the model session never sees a credential in argv or prompt; an agent child gets an allow-listed environment (+HOME) and, if configured,
   exactly one credential variable; the working directory may not hold the credential or any symbolic link.
 - the working-directory hash covers every file (skills, MCP config, system prompt), the command and the parameters, and goes into the run record.
-Nothing is defaulted: a missing endpoint, command, working directory, time limit, credential file or model is refused by name.
+Nothing is defaulted except the model: a missing endpoint, command, working directory, time limit or credential
+file is refused by name; an unset `host.<role>.model` falls back to the Desk LLM host role default (DEFAULT_MODELS).
 """
 from __future__ import annotations
 
@@ -36,6 +37,14 @@ from .host import HostResult, HostStop, Usage
 NAMES = ("api", "claude", "agy", "opencode", "hermes")
 AGENTS = NAMES[1:]
 ROLES = ("analyst", "counsel")
+# Desk LLM defaults (D-2026-12-26-12): the host is the LLM host provider; the ids are exactly the ones
+# the owner's provider notes lists on the endpoint ("<id>" in OpenCode references). analyst =
+# mistral-large-4 (orchestration/analysis), counsel = ergo (alias flagship-best, the adversarial
+# second opinion); the optional long-context evidence/radar pass uses nemotron-3-super-120b.
+# Every model is overridable per role with `host.<role>.model`. The credential is still read
+# only from its mode-600 file path: no key in code, logs or commits.
+DEFAULT_MODELS = {"analyst": "mistral-large-4", "counsel": "ergo"}
+RADAR_MODEL = "nemotron-3-super-120b"          # optional long-context evidence/radar passes
 FEEDER_NAMES = ("DataFeeder", "NewsFeeder", "Screener", "Registrar-Hub")
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 RATE_RE = re.compile(r"rate[_ -]?limit|too many requests|\b429\b", re.I)
@@ -259,13 +268,14 @@ def build_host(spec: HostSpec):
 
 # --- host construction from the owner's settings (D45) ------------------------------------------------------------------------
 def missing_keys(st) -> list[str]:
-    """Every setting key a run needs to build its two hosts and reach the four Server services; nothing is defaulted."""
+    """Every setting key a run needs to build its two hosts and reach the four Server services; nothing is
+    defaulted except the model (an unset host.<role>.model falls back to DEFAULT_MODELS[role])."""
     miss = []
     for role in ROLES:
         for k in (f"{role}_host", f"{role}_vendor"):
             if st.get(k) is None:
                 miss.append(k)
-        need = ("endpoint", "credential_file", "time_limit_seconds", "model") if st.get(f"{role}_host") == "api" \
+        need = ("endpoint", "credential_file", "time_limit_seconds") if st.get(f"{role}_host") == "api" \
             else ("endpoint", "command", "workdir", "time_limit_seconds")
         if st.get(f"{role}_host") is not None:
             miss += [f"host.{role}.{f}" for f in need if st.get(f"host.{role}.{f}") is None]
@@ -281,13 +291,14 @@ def from_settings(st) -> "RoleHosts":
     """Builds the RoleHosts the settings describe. Refuses naming EVERY missing key (`missing_setting:<first>`)."""
     miss = missing_keys(st)
     if miss:
-        raise Refused(f"missing_setting:{miss[0]}", f"unset: {', '.join(miss)} (the owner's configuration, `desk settings set`; no defaults)")
+        raise Refused(f"missing_setting:{miss[0]}", f"unset: {', '.join(miss)} (the owner's configuration, `desk settings set`; only the model defaults)")
     specs = []
     for role in ROLES:
         g = lambda f, role=role: st.get(f"host.{role}.{f}")
         name = st.get(f"{role}_host")
+        model = g("model") or DEFAULT_MODELS[role]                     # Desk LLM host default; host.<role>.model overrides it
         if name == "api":                                              # an api role ignores fields that belong to an agent
-            params = [("model", g("model"))]
+            params = [("model", model)]
             temp = g("temperature")                                    # optional; unset = the provider's default
             if temp is not None:
                 params.append(("temperature", float(temp)))
@@ -301,7 +312,7 @@ def from_settings(st) -> "RoleHosts":
         specs.append(HostSpec(
             name=name, vendor=st.get(f"{role}_vendor"), endpoint=g("endpoint"), command=command, workdir=Path(g("workdir")),
             time_limit_seconds=g("time_limit_seconds"), credential_file=Path(g("credential_file")) if g("credential_file") else None,
-            credential_env=g("credential_env"), params=(("model", g("model")),) if g("model") else ()))
+            credential_env=g("credential_env"), params=(("model", model),)))
     return RoleHosts(*specs)
 
 

@@ -102,20 +102,36 @@ def test_every_missing_key_is_named_and_nothing_is_defaulted(tmp_path):
         s2, _ = host_settings(tmp_path / ("m" + k.replace(".", "_")))
         if k in ("host.analyst.credential_file", "host.analyst.credential_env"):
             continue                                                       # optional for an agent host
+        if k.endswith(".model"):
+            continue                                                       # the model has the Desk default (DEFAULT_MODELS)
         del s2.data[k]
         with pytest.raises(Refused) as e:
             H.from_settings(s2)
         assert k in e.value.reason
 
 
-def test_an_api_role_needs_a_model_and_a_credential_file(tmp_path):
+def test_an_api_role_needs_a_credential_file(tmp_path):
     st, _ = host_settings(tmp_path)
-    for k in ("host.counsel.model", "host.counsel.credential_file"):
-        v = st.data.pop(k)
-        with pytest.raises(Refused) as e:
-            H.from_settings(st)
-        assert k in e.value.reason
-        st.data[k] = v
+    v = st.data.pop("host.counsel.credential_file")
+    with pytest.raises(Refused) as e:
+        H.from_settings(st)
+    assert "host.counsel.credential_file" in e.value.reason
+    st.data["host.counsel.credential_file"] = v
+
+
+def test_unset_model_falls_back_to_the_api_host_desk_default_and_config_overrides(tmp_path):
+    # D-2026-12-26-12: LLM host ids exactly as the owner's provider notes lists them ("<id>" in OpenCode refs)
+    assert H.DEFAULT_MODELS == {"analyst": "mistral-large-4", "counsel": "ergo"}    # ergo = alias flagship-best
+    assert H.RADAR_MODEL == "nemotron-3-super-120b"                                # optional radar/evidence passes
+    st, _ = host_settings(tmp_path)
+    del st.data["host.counsel.model"]                                              # unset -> the Desk default
+    st.data.pop("host.analyst.model", None)
+    rh = H.from_settings(st)
+    assert dict(rh.hosts["counsel"].spec.params)["model"] == "ergo"
+    assert dict(rh.hosts["analyst"].spec.params)["model"] == "mistral-large-4"    # the agent role defaults too
+    assert not any(k.endswith(".model") for k in H.missing_keys(st))
+    st.set("host.counsel.model", "m-test")                                         # the configuration still wins
+    assert dict(H.from_settings(st).hosts["counsel"].spec.params)["model"] == "m-test"
 
 
 def test_equal_vendors_are_still_refused(tmp_path):
