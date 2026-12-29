@@ -8,7 +8,9 @@ from desk import profile as P
 from desk import snapshot as SN
 
 PROFILE_RAW = {"text_max_chars": 600, "list_max_items": 8, "max_entry_valid_sessions": 3, "max_entry_dist_pct": "2.5", "stop_atr_min": "0.5",
-               "stop_atr_max": "3", "min_risk_reward": "1.5", "min_avg_dollar_volume": "5000000"}
+               "stop_atr_max": "3", "min_risk_reward": "1.5", "min_avg_dollar_volume": "5000000",
+               "vix_lookback_sessions": 20, "vix_max_stale_days": 2,
+               "vix_percentile_cutoff": "80", "vix_atr_multiple_k": "2.0"}
 PLAN_DATE = date(2026, 3, 2)          # a Monday: the last bar's date
 
 
@@ -29,10 +31,23 @@ def bars(n=40, close="100", high="101", low="99", vol="1000000"):
     return [{"date": d.isoformat(), "open": close, "high": high, "low": low, "close": close, "volume": vol} for d in session_dates(n=n)]
 
 
-class FakeSource:
-    """An EvidenceSource with no network. `served` records the URLs the way the real reader must."""
+def _vix_bars(n=40, close="20", high="21", low="19", vol="100000000"):
+    """Recent daily _VIX bars ending today, so the regime block is fresh
+    (age 0) in test environments that don't run a real DataFeeder."""
+    from datetime import date, timedelta
+    out, d = [], date.today()
+    while len(out) < n:
+        if cal.is_session(d):
+            out.append(d)
+        d -= timedelta(days=1)
+    return [{"date": dd.isoformat(), "open": close, "high": high, "low": low, "close": close, "volume": vol} for dd in reversed(out)]
 
-    def __init__(self, symbols=("XYZ",), news=None, earnings=None, ideas=None, bars_rows=None, fail=None, kind="stock", covered=True):
+
+class FakeSource:
+    """An EvidenceSource with no network. `served` records the URLs the way the real reader must.
+    `_VIX` is always served with fresh bars so the Desk's V13 regime rule has data to judge."""
+
+    def __init__(self, symbols=("XYZ", "_VIX"), news=None, earnings=None, ideas=None, bars_rows=None, fail=None, kind="stock", covered=True):
         self.symbols, self.served, self.fail = set(symbols), set(), fail or {}
         self._news = news or [{"title": "Quarterly results", "text": "Revenue grew."}]
         self._earn = earnings or {"known": True, "date": None}
@@ -53,7 +68,10 @@ class FakeSource:
         self._rec("instrument", s); return {"kind": self.kind, "covered": self.covered}
 
     def bars(self, s, n):
-        self._rec("bars", s); return copy.deepcopy(self._bars if self._bars is not None else bars())
+        if s == "_VIX":
+            return _vix_bars(n)
+        self._rec("bars", s)
+        return copy.deepcopy(self._bars if self._bars is not None else bars())
 
     def quote(self, s):
         self._rec("quote", s); return {"price": "100"}
@@ -80,9 +98,22 @@ class FakeSource:
         return s in self.symbols
 
 
+def _passing_regime():
+    """A fresh _VIX regime below the cutoff (percentile 50 <= 80) so V13
+    (fail-closed) passes on the default fixture snapshot."""
+    from datetime import date, datetime, timezone
+    today = date.today()
+    return {"symbol": "_VIX", "close": "20", "change_1d_pct": "1.0",
+            "percentile": "50", "lookback": 20,
+            "as_of": datetime(today.year, today.month, today.day,
+                              21, 0, 0, tzinfo=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "age_days": 0}
+
+
 def snapshot(source=None, symbol="XYZ"):
     src = source or FakeSource()
     snap = SN.build(src, symbol)
+    snap = SN.with_regime(snap, _passing_regime())
     return SN.with_served(snap, src.served)
 
 

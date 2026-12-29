@@ -19,7 +19,8 @@ from .errors import ConfigError, FeederError, NotFound
 from .validator import HORIZON_CLASSES
 
 SERVICES = ("df", "nf", "sc", "hub")
-SYMBOL_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}\Z")
+# _VIX allowed (regime symbol); one optional leading underscore only
+SYMBOL_RE = re.compile(r"^_?[A-Z][A-Z0-9.\-]{0,9}\Z")
 MAX_BYTES = 8 * 1024 * 1024
 TIMEOUT = 10
 NEWS_ITEMS, NEWS_TITLE, NEWS_TEXT = 20, 500, 2000

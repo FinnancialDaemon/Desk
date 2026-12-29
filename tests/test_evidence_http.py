@@ -222,6 +222,16 @@ def test_bad_symbol_never_reaches_the_wire(world):
     assert f["df"].seen == []
 
 
+def test_symbol_re_allows_one_leading_underscore_only():
+    """_VIX (regime symbol) accepted; A_B (mid underscore) rejected;
+    plain tickers still accepted."""
+    assert HttpEvidenceSource._sym("_VIX") == "_VIX"
+    assert HttpEvidenceSource._sym("XYZ") == "XYZ"
+    for bad in ("A_B", "_", "__VIX", "VIX_", "_vix", "_"):
+        with pytest.raises(NotFound):
+            HttpEvidenceSource._sym(bad)
+
+
 def test_token_files(tmp_path):
     assert load_token_file(tokfile(tmp_path, "ok", "abc")).reveal() == "abc"
     with pytest.raises(ConfigError):

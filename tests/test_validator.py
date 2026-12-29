@@ -1,12 +1,14 @@
 """desk.md section 11 item 6: one test per V1-V12 with a passing and a failing case; V12 and V10 specifics."""
 import copy
+from datetime import date
 
 import pytest
 
+from desk import snapshot as SN
 from desk import validator as V
 from fixtures import FakeSource, bars, draft, profile, snapshot
 
-SNAP = snapshot()
+SNAP = snapshot()          # fixture carries a passing _VIX regime (V13 passes)
 PROF = profile()
 
 
@@ -17,7 +19,7 @@ def rules(rep):
 def test_good_draft_passes_every_rule_and_derives_numbers():
     rep = V.validate(draft(), SNAP, PROF)
     assert rep["valid"] is True and all(r["passed"] for r in rep["rules"])
-    assert set(rules(rep)) == {f"V{i}" for i in range(1, 13) if i != 12} | {"V12"}
+    assert set(rules(rep)) == {f"V{i}" for i in range(1, 14)}
     hg = [{"horizon": "DAY/SHORT", "window_sessions": [1, 2, 3],
            "decides": False},
           {"horizon": "SWING", "window_sessions": [5, 10, 15],
@@ -170,3 +172,97 @@ def test_derived_uses_decimal_not_float():
     d = draft(entry_price="33.33", entry_zone={"low": "33", "high": "34"}, stop_price="30", target_price="40", time_stop_date="2026-03-11")
     out = V.derive(d["plan"], SNAP, SNAP.plan_date)
     assert out["risk_reward"] == "2.003003" and out["max_risk_pct"] == "9.990999"
+
+
+def _regime_snap(percentile, as_of_days_ago=0):
+    """Snapshot carrying a _VIX regime block (FakeSource bars: close 100,
+    ATR 2%). age is recomputed from as_of against date.today()."""
+    from datetime import date, timedelta
+    snap = snapshot()
+    as_of = date.today() - timedelta(days=as_of_days_ago)
+    regime = {"symbol": "_VIX", "close": "20", "change_1d_pct": "1.0",
+              "percentile": str(percentile), "lookback": 20,
+              "as_of": as_of.isoformat() + "T21:00:00Z", "age_days": as_of_days_ago}
+    return SN.with_regime(snap, regime)
+
+
+def test_v13_regime_percentile_at_or_below_cutoff_passes():
+    """Percentile 80 <= cutoff 80 => pass (stop not consulted)."""
+    rep = V.validate(draft(), _regime_snap(80), PROF)
+    assert rules(rep)["V13"] is True, rep["rules"]
+
+
+def test_v13_regime_percentile_above_cutoff_stop_meets_k_atr_passes():
+    """Percentile 99 > cutoff 80; stop 96 => max_risk 4% = 2*ATR(2%) => pass."""
+    rep = V.validate(draft(stop_price="96"), _regime_snap(99), PROF)
+    assert rules(rep)["V13"] is True, rep["rules"]
+
+
+def test_v13_regime_percentile_above_cutoff_stop_too_small_fails():
+    """Percentile 99 > cutoff 80; stop 98 => max_risk 2% < 2*ATR(4%) => fail."""
+    rep = V.validate(draft(stop_price="98"), _regime_snap(99), PROF)
+    assert rules(rep)["V13"] is False, rep["rules"]
+
+
+def test_v13_regime_stale_as_of_fails():
+    """age 5 > max_stale_days 2 => fail with 'regime stale'."""
+    rep = V.validate(draft(stop_price="90"), _regime_snap(99, as_of_days_ago=5), PROF)
+    assert rules(rep)["V13"] is False, rep["rules"]
+    assert "regime stale" in rep["rules"][-1]["detail"], rep["rules"]
+
+
+def test_v13_regime_missing_keys_fails():
+    """Profile raw lacking the four VIX keys => _regime_pass fails with
+    'missing ...' (parse() requires every key, so this branch is exercised
+    directly rather than through a loaded profile)."""
+    class Stub:
+        def __init__(self, regime=None):
+            self.regime = regime
+    prof = type("P", (), {"raw": {}})()
+    snap = Stub(regime={"symbol": "_VIX", "percentile": "99", "lookback": 20})
+    ok, det = V._regime_pass(snap, prof, {})
+    assert ok is False and det.startswith("missing "), (ok, det)
+
+
+def test_regime_block_sparse_history_returns_none():
+    """Fewer than `lookback` bars => None (fail-closed: sparse history
+    must not bypass the high-vol gate)."""
+    class Src:
+        def bars(self, symbol, n):
+            return [{"date": "2026-03-02", "close": "20"}]
+    assert SN.regime_block(Src(), "_VIX", 20) is None
+
+
+def test_regime_block_exact_lookback_width():
+    """Percentile is computed over exactly `lookback` closes (not the
+    lookback+1 fetched for the 1d change). 21 bars fetched, lookback=20:
+    window = closes 2..21, last=21, rank=19, percentile=95."""
+    class Src:
+        def bars(self, symbol, n):
+            return [{"date": f"2026-03-{i:02d}", "close": str(i)}
+                    for i in range(1, 22)]
+    out = SN.regime_block(Src(), "_VIX", 20)
+    assert out is not None and out["percentile"] == "95", out
+
+
+def test_v13_future_as_of_fails():
+    """as_of in the future (age < 0) fails V13 fail-closed."""
+    rep = V.validate(draft(), _regime_snap(99, as_of_days_ago=-1), PROF)
+    assert rules(rep)["V13"] is False, rep["rules"]
+    assert "future" in rep["rules"][-1]["detail"], rep["rules"]
+
+
+def test_v13_malformed_decimal_fails():
+    """A non-numeric percentile/cutoff fails V13 instead of raising."""
+    class Stub:
+        def __init__(self, regime=None):
+            self.regime = regime
+    raw = {"vix_percentile_cutoff": "not_a_decimal",
+           "vix_atr_multiple_k": "2.0",
+           "vix_lookback_sessions": 20, "vix_max_stale_days": 2}
+    prof = type("P", (), {"raw": raw})()
+    snap = Stub(regime={"symbol": "_VIX", "percentile": "also_bad",
+                        "lookback": 20,
+                        "as_of": date.today().isoformat() + "T21:00:00Z"})
+    ok, det = V._regime_pass(snap, prof, {})
+    assert ok is False, (ok, det)

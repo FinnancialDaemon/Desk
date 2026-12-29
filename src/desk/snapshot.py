@@ -4,7 +4,7 @@
 run (snapshot reads and Toolkit reads); V10 accepts an evidence reference only if it is in that ledger."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Protocol
@@ -44,6 +44,7 @@ class Snapshot:
     quote: Decimal | None
     adjustments: tuple
     news: tuple
+    regime: dict | None = None
     served: frozenset = field(default_factory=frozenset)
 
     @property
@@ -123,5 +124,36 @@ def build(source: EvidenceSource, symbol: str, bars_n: int = 60) -> Snapshot:
 
 
 def with_served(snap: Snapshot, served) -> Snapshot:
-    from dataclasses import replace
     return replace(snap, served=frozenset(served))
+
+
+def with_regime(snap: "Snapshot", regime: dict | None) -> "Snapshot":
+    return replace(snap, regime=regime)
+
+
+def regime_block(source, symbol: str, lookback: int) -> dict | None:
+    """VIX regime from stored _VIX bars: close, 1d change, percentile
+    of close over the lookback window, as_of and age_days. None when
+    no _VIX bars exist (a legitimate state the Validator judges)."""
+    try:
+        bars = source.bars(symbol, lookback + 1)
+    except Exception:
+        return None
+    if not bars or len(bars) < lookback:
+        return None
+    closes = [Decimal(str(b["close"])) for b in bars]
+    last, prev = closes[-1], closes[-2]
+    change_1d = CTX.divide(CTX.multiply(last - prev, Decimal(100)), prev)
+    window = closes[-lookback:]
+    rank = sum(1 for c in window if c < last)
+    percentile = CTX.divide(CTX.multiply(Decimal(rank), Decimal(100)),
+                            Decimal(len(window)))
+    last_date = date.fromisoformat(bars[-1]["date"])
+    as_of = datetime(last_date.year, last_date.month, last_date.day,
+                     21, 0, 0, tzinfo=timezone.utc)
+    age_days = (datetime.now(timezone.utc).date() - last_date).days
+    return {"symbol": symbol, "close": str(last),
+            "change_1d_pct": str(change_1d), "percentile": str(percentile),
+            "lookback": lookback,
+            "as_of": as_of.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "age_days": age_days}

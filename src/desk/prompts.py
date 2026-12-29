@@ -43,6 +43,12 @@ def evidence_summary(snap) -> str:
              "Server URLs you may cite as evidence (a reference to any other "
              "URL fails validation):"]
     lines += [f"  {u}" for u in sorted(snap.served)]
+    reg = snap.regime
+    if reg is not None:
+        lines += [f"regime: {reg['symbol']} close={reg['close']} "
+                  f"change_1d_pct={reg['change_1d_pct']} "
+                  f"percentile={reg['percentile']} lookback={reg['lookback']} "
+                  f"as_of={reg['as_of']} age_days={reg['age_days']}"]
     return "\n".join(lines)
 
 

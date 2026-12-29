@@ -62,7 +62,9 @@ def test_same_vendor_is_a_setting_error_at_run_gate_not_set_time(tmp_path):
 
 
 GOOD = {"text_max_chars": 600, "list_max_items": 8, "max_entry_valid_sessions": 3, "max_entry_dist_pct": "2.5", "stop_atr_min": "0.5",
-        "stop_atr_max": "3", "min_risk_reward": "1.5", "min_avg_dollar_volume": "5000000"}
+        "stop_atr_max": "3", "min_risk_reward": "1.5", "min_avg_dollar_volume": "5000000",
+        "vix_lookback_sessions": 20, "vix_max_stale_days": 2,
+        "vix_percentile_cutoff": "80", "vix_atr_multiple_k": "2.0"}
 
 
 def test_profile_requires_every_threshold_and_names_the_missing(tmp_path):

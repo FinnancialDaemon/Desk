@@ -141,6 +141,9 @@ class RunJob:
             if real and c.submission_id:
                 self.store.set_submission(c.submission_id, "analyzing")
             snap = SN.build(self.source, c.symbol)
+            lookback = (self.profile.raw.get("vix_lookback_sessions", 20)
+                        if self.profile else 20)
+            snap = SN.with_regime(snap, SN.regime_block(self.source, "_VIX", lookback))
         except NotFound:
             if real and c.submission_id:
                 self.store.set_submission(c.submission_id, "not_covered", {"feedback": [], "untrusted": True, "note": "not_covered"}, None, self.profile.hash)

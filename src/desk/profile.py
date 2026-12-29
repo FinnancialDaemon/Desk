@@ -11,8 +11,10 @@ from pathlib import Path
 from .canon import DEC_RE, sha256_obj
 from .errors import ConfigError
 
-INTS = {"text_max_chars": 1, "list_max_items": 1, "max_entry_valid_sessions": 1}
-DECS = {"max_entry_dist_pct", "stop_atr_min", "stop_atr_max", "min_risk_reward", "min_avg_dollar_volume"}
+INTS = {"text_max_chars": 1, "list_max_items": 1, "max_entry_valid_sessions": 1,
+        "vix_lookback_sessions": 1, "vix_max_stale_days": 1}
+DECS = {"max_entry_dist_pct", "stop_atr_min", "stop_atr_max", "min_risk_reward",
+        "min_avg_dollar_volume", "vix_percentile_cutoff", "vix_atr_multiple_k"}
 MAX_TIME_STOP_SESSIONS = 15
 
 
@@ -28,6 +30,10 @@ class Profile:
     stop_atr_max: Decimal
     min_risk_reward: Decimal
     min_avg_dollar_volume: Decimal
+    vix_lookback_sessions: int
+    vix_max_stale_days: int
+    vix_percentile_cutoff: Decimal
+    vix_atr_multiple_k: Decimal
 
 
 def parse(d: dict) -> Profile:

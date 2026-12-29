@@ -3,8 +3,8 @@ profile every draft is `invalid:no_profile`. Returns a ValidatorReport dict in t
 {valid, rules: [{rule, passed, detail}], derived, profile_hash, bars_as_of}. `detail` is numeric only (no model text)."""
 from __future__ import annotations
 
-from datetime import date
-from decimal import Decimal
+from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
 
 from . import calendar as cal
 from .canon import CTX, dec, pct, q6
@@ -124,4 +124,59 @@ def validate(draft: dict, snap: Snapshot, profile: Profile | None) -> dict:
     else:
         ok, det = flag in ("NONE", "UNKNOWN"), "earnings_in_window=0"
     rules.append(_r("V9", ok, det))
+    regime_ok, regime_det = _regime_pass(snap, profile, d)
+    rules.append(_r("V13", regime_ok, f"V13_regime {regime_det}"))
     return report(rules, d)
+
+
+def _profile_get(profile, key):
+    """Read a profile key from raw; None when unset (never invent)."""
+    return profile.raw.get(key)
+
+
+def _regime_pass(snap, profile, derived):
+    """V13_regime: VIX percentile vs lookback; when percentile >
+    cutoff require stop distance (derived max_risk_pct) >= k*ATR.
+    detail is numeric only. Refuses (not passed, detail names the
+    problem) when a threshold is unset or the regime block is
+    missing/stale."""
+    keys = ("vix_percentile_cutoff", "vix_atr_multiple_k",
+            "vix_lookback_sessions", "vix_max_stale_days")
+    vals = {k: _profile_get(profile, k) for k in keys}
+    missing = [k for k, v in vals.items() if v is None]
+    if missing:
+        return False, "missing " + ", ".join(missing)
+    regime = getattr(snap, "regime", None)
+    if regime is None:
+        return False, "regime block missing (no _VIX bars watched?)"
+    as_of = regime.get("as_of")
+    if as_of is None:
+        return False, "regime as_of missing"
+    try:
+        as_of_date = date.fromisoformat(str(as_of)[:10])
+        age = (datetime.now(timezone.utc).date() - as_of_date).days
+    except ValueError:
+        return False, f"regime as_of unparseable {as_of!r}"
+    if age < 0:
+        return False, f"regime as_of in the future: age={age}"
+    try:
+        max_stale = int(vals["vix_max_stale_days"])
+        if age > max_stale:
+            return False, f"regime stale: age={age} max_stale_days={max_stale}"
+        percentile = regime.get("percentile")
+        if percentile is None:
+            return False, "regime percentile missing"
+        pct = Decimal(str(percentile))
+        cutoff = Decimal(str(vals["vix_percentile_cutoff"]))
+        if pct <= cutoff:
+            return True, f"regime_percentile={pct} cutoff={cutoff}"
+        atr = snap.atr_pct_15()
+        stop = derived.get("max_risk_pct")
+        k = Decimal(str(vals["vix_atr_multiple_k"]))
+        if atr is None or atr == 0 or stop is None:
+            return False, "atr or max_risk_pct unavailable"
+        required = CTX.multiply(k, atr)
+        ok = Decimal(str(stop)) >= required
+        return ok, f"max_risk_pct={stop} required={format(required, 'f')} k={k}"
+    except (InvalidOperation, ValueError, TypeError):
+        return False, "regime numeric conversion failed"
