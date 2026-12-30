@@ -35,7 +35,15 @@ Output exactly one JSON object, no prose around it:
      "evidence": [{"ref": "https://... (a URL from the evidence summary)", "note": "text"}]}
 
 Rules: money is a decimal STRING, never a number. Prices must satisfy
-stop < entry_zone.low <= entry_price <= entry_zone.high < target. Every
+stop < entry_zone.low <= entry_price <= entry_zone.high < target.
+Dates (trading sessions after plan_date): entry_valid_until must be at
+most 3 sessions after plan_date (V4), and time_stop_date must be 1 to
+15 sessions after plan_date (V3). Risk geometry: choose stop distance
+within 0.5 to 3.0x the 15-day ATR below entry_price (V6), and choose
+target so (target - entry) / (entry - stop) >= 1.5 (V7) — do not emit
+computed fields. Evidence: cite only exact https:// URLs copied from
+the evidence summary; if none apply, set "evidence": [] (never invent
+a URL or put non-URL labels in ref). Every
 text field (reasons, catalysts, risks, invalidation, rationale, evidence
 notes, entry_conditions, exit_conditions) is at most 600 characters and
 every list at most 8 items. You never state expected profit, risk,

@@ -19,7 +19,7 @@ from . import bundle as B
 from . import gates, prompts
 from . import snapshot as SN
 from . import validator as V
-from .draft import DraftError, check_verdict, parse_json_object
+from .draft import DraftError, check_schema, check_verdict, parse_json_object
 from .errors import ConfigError, DeskError, FeederError, NotFound, Refused
 from .host import HostStop, Usage
 from .meter import CapStop, Meter
@@ -144,14 +144,18 @@ class RunJob:
             lookback = (self.profile.raw.get("vix_lookback_sessions", 20)
                         if self.profile else 20)
             snap = SN.with_regime(snap, SN.regime_block(self.source, "_VIX", lookback))
-        except NotFound:
-            if real and c.submission_id:
-                self.store.set_submission(c.submission_id, "not_covered", {"feedback": [], "untrusted": True, "note": "not_covered"}, None, self.profile.hash)
-            res.outcomes[c.ref] = "no_data"
-            return
         except FeederError:
             self._restore(c, real)
             raise
+        except (NotFound, DeskError) as e:
+            if isinstance(e, DeskError):
+                log.warning("skipping %s (%s): %s", c.symbol, c.ref, e)
+            if real and c.submission_id:
+                self.store.set_submission(c.submission_id, "not_covered", {"feedback": [], "untrusted": True, "note": str(e)}, None, self.profile.hash)
+            res.outcomes[c.ref] = "no_data"
+            if real:
+                self.store.mark_processed(c.ref, self.profile.hash, run_id, "no_data")
+            return
         try:
             outcome = self._analyse(c, snap, meter, costs)
         except (CapStop, HostStop, FeederError):
@@ -226,6 +230,15 @@ class RunJob:
         drafts.append(d)
         if not d["validator"]["valid"]:
             failed = [{"rule": r["rule"], "detail": r["detail"]} for r in d["validator"]["rules"] if not r["passed"]]
+            if d["raw"] is not None and any(f["rule"] == "V1" for f in failed):
+                try:
+                    check_schema(d["raw"], snap.symbol, snap.plan_date, self.profile)
+                except DraftError as e:
+                    log.warning("V1 schema error on %s draft %d: %s", c.symbol, d["n"], e)
+                    failed.append({"rule": "V1", "hint": str(e)[:240]})
+            elif d["raw"] is None:
+                log.warning("V1 unparseable reply on %s draft %d", c.symbol, d["n"])
+                failed.append({"rule": "V1", "hint": "reply was not a valid JSON object"})
             d = self._analyst_draft(c, snap, meter, costs, len(drafts) + 1, {"validator_failed": failed, "note": "fix and answer again"})
             drafts.append(d)
         return d
