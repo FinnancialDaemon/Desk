@@ -335,3 +335,43 @@ def test_run_logs_hold_counts_only(tmp_path, caplog):
     sub(store, token="amy.desk")
     job.run("real", "scheduler")
     assert "UNIQUE-MODEL-TEXT" not in caplog.text and "XYZ" not in caplog.text and "amy" not in caplog.text and "Revenue grew" not in caplog.text
+
+
+def test_v1_rationale_length_hint_and_draft2_error_logged(tmp_path, caplog):
+    caplog.set_level(logging.WARNING)
+    cap = 600
+    too_long_1 = "a" * 742
+    too_long_2 = "b" * 655
+    job, store, st, host, src = rig(tmp_path, analyst=[
+        json.dumps(draft(rationale=too_long_1)),
+        json.dumps(draft(rationale=too_long_2)),
+    ])
+    res = job.run("real", "scheduler")
+    assert res.outcomes["scr:i1"] == "invalid"
+    reask_prompt = [c["prompt"] for c in host.calls if c["role"] == "analyst"][1]
+    assert f"longer than {cap} characters (got 742; shorten by at least 142 characters)" in reask_prompt
+    assert "V1 schema error on XYZ draft 2:" in caplog.text
+    assert "got 655; shorten by at least 55 characters" in caplog.text
+
+
+def test_host_timeout_skips_only_that_candidate_and_continues_batch(tmp_path, caplog):
+    from desk.host import HostStop
+    caplog.set_level(logging.WARNING)
+
+    def maybe_timeout(prompt):
+        if not maybe_timeout.failed:
+            maybe_timeout.failed = True
+            raise HostStop("host_timeout", "host api exceeded its time limit")
+        return json.dumps(draft())
+    maybe_timeout.failed = False
+
+    job, store, st, host, src = rig(tmp_path, analyst=[maybe_timeout])
+    sid = sub(store, token="amy.desk")
+    res = job.run("real", "scheduler")
+    assert res.stop_reason == "host_timeout"
+    assert res.complete is True
+    assert res.outcomes[f"sub:{sid}"] == "host_timeout"
+    assert store.get_submission(sid)["state"] == "queued"
+    assert res.outcomes["scr:i1"] == "approved"
+    assert res.filed == 1
+    assert "host_timeout" in caplog.text

@@ -97,7 +97,7 @@ def _text(v, what, cap):
     if not isinstance(v, str) or CTRL.search(v) or not v.strip():
         _bad(f"{what} must be non-empty text without control characters")
     if len(v) > cap:
-        _bad(f"{what} is longer than {cap} characters")
+        _bad(f"{what} is longer than {cap} characters (got {len(v)}; shorten by at least {len(v) - cap} characters)")
 
 
 def _texts(v, what, cap, items):

@@ -90,13 +90,24 @@ class RunJob:
             return self._finish(res, "feeder_unavailable", False)
         res.candidates = len(cands)
         costs: dict = {}
+        timed_out = 0
         try:
             for c in cands:
-                self._process(c, kind, run_id, meter, res, costs)
+                try:
+                    self._process(c, kind, run_id, meter, res, costs)
+                except HostStop as e:
+                    if e.stop_reason != "host_timeout":
+                        raise
+                    timed_out += 1
+                    res.outcomes[c.ref] = "host_timeout"
+                    log.warning("run %s: skipping %s (%s) after host_timeout; left queued/unmarked for next run",
+                                run_id, c.symbol, c.ref)
         except (CapStop, HostStop) as e:
             res.stop_reason = e.stop_reason
         except FeederError:
             res.complete, res.stop_reason = False, "feeder_unavailable"
+        if timed_out and res.stop_reason == "done":
+            res.stop_reason = "host_timeout"
         if kind == "dry" and res.stop_reason == "done":
             self._dry_figures(run_id, costs, res)
         log.info("run %s kind=%s candidates=%d filed=%d stop=%s", run_id, kind, res.candidates, res.filed, res.stop_reason)
@@ -224,23 +235,33 @@ class RunJob:
         report = V.validate(raw if raw is not None else {"unparseable": 1}, served, self.profile)
         return {"n": n, "raw": raw, "body": B.filed_body(raw, report), "validator": report}
 
+    def _v1_hint(self, c, snap, d) -> dict | None:
+        """Log and return a V1 hint when V1 failed or the reply was unparseable."""
+        failed = [r for r in d["validator"]["rules"] if not r["passed"]]
+        if d["raw"] is not None and any(r["rule"] == "V1" for r in failed):
+            try:
+                check_schema(d["raw"], snap.symbol, snap.plan_date, self.profile)
+            except DraftError as e:
+                log.warning("V1 schema error on %s draft %d: %s", c.symbol, d["n"], e)
+                return {"rule": "V1", "hint": str(e)[:240]}
+        elif d["raw"] is None:
+            log.warning("V1 unparseable reply on %s draft %d", c.symbol, d["n"])
+            return {"rule": "V1", "hint": "reply was not a valid JSON object"}
+        return None
+
     def _valid_draft(self, c, snap, meter, costs, drafts, feedback):
         """Ask the Analyst; on an invalid draft re-ask ONCE with the failed rule ids. Returns the last draft (valid or not)."""
         d = self._analyst_draft(c, snap, meter, costs, len(drafts) + 1, feedback)
         drafts.append(d)
         if not d["validator"]["valid"]:
             failed = [{"rule": r["rule"], "detail": r["detail"]} for r in d["validator"]["rules"] if not r["passed"]]
-            if d["raw"] is not None and any(f["rule"] == "V1" for f in failed):
-                try:
-                    check_schema(d["raw"], snap.symbol, snap.plan_date, self.profile)
-                except DraftError as e:
-                    log.warning("V1 schema error on %s draft %d: %s", c.symbol, d["n"], e)
-                    failed.append({"rule": "V1", "hint": str(e)[:240]})
-            elif d["raw"] is None:
-                log.warning("V1 unparseable reply on %s draft %d", c.symbol, d["n"])
-                failed.append({"rule": "V1", "hint": "reply was not a valid JSON object"})
+            hint = self._v1_hint(c, snap, d)
+            if hint is not None:
+                failed.append(hint)
             d = self._analyst_draft(c, snap, meter, costs, len(drafts) + 1, {"validator_failed": failed, "note": "fix and answer again"})
             drafts.append(d)
+            if not d["validator"]["valid"]:
+                self._v1_hint(c, snap, d)
         return d
 
     def _counsel(self, c, snap, meter, costs, draft, round_):
