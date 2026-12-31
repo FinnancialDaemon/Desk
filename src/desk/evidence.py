@@ -188,7 +188,7 @@ class HttpEvidenceSource:
             try:
                 date.fromisoformat(nd)
             except ValueError:
-                raise FeederError("an earnings date is malformed") from None
+                raise FeederError("an earnings report date is malformed") from None
             return {"known": True, "date": nd}
         return {"known": False, "date": None}       # unconfirmed or none stored: not relied on
 

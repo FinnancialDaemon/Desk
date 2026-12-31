@@ -37,7 +37,7 @@ def evidence_summary(snap) -> str:
     lines = [f"symbol: {snap.symbol}", f"benchmark: {snap.benchmark}", f"plan_date (last bar): {snap.plan_date.isoformat()}",
              f"last_close: {snap.reference_price}", f"atr_pct_15: {'n/a' if atr is None else q6(atr)}",
              f"avg_dollar_volume_20: {'n/a' if adv is None else q6(adv)}",
-             f"earnings: {'unknown' if not snap.earnings_known else (snap.earnings_date.isoformat() if snap.earnings_date else 'none scheduled')}",
+             f"earnings report: {'unknown' if not snap.earnings_known else (snap.earnings_date.isoformat() if snap.earnings_date else 'none scheduled')}",
              f"instrument: {snap.instrument.get('kind')}",
              f"horizons (D85, both graded): {_horizons_line()}",
              "Server URLs you may cite as evidence (a reference to any other "
