@@ -61,14 +61,19 @@ def build(argv=None):
     st = sub.add_parser("settings").add_subparsers(dest="sub", required=True)
     s = st.add_parser("set")
     s.add_argument("name"); s.add_argument("value")
-    dv = st.add_parser("api-host",
-                      help="write the LLM host LLM host wiring (D-12)")
-    dv.add_argument("--credential-file", required=True,
-                    help="mode-600 KEY=VALUE secrets file holding "
-                         "LLM_API_KEY (a path only, never the key)")
-    dv.add_argument("--ca-cert", required=True,
-                    help="CA bundle of the LLM host cert; TLS verify stays on")
-    dv.add_argument("--time-limit", type=int, default=600)
+    ah = st.add_parser("api-host",
+                       help="put both roles on one LLM api host (D-12)")
+    ah.add_argument("--endpoint", required=True,
+                    help="https URL of the chat completions endpoint")
+    ah.add_argument("--credential-file", required=True,
+                    help="mode-600 KEY=VALUE secrets file holding the key "
+                         "(a path only, never the key)")
+    ah.add_argument("--credential-var",
+                    default=hosts_mod.API_CREDENTIAL_VAR,
+                    help="name of the key's line (default %(default)s)")
+    ah.add_argument("--ca-cert", required=True,
+                    help="CA bundle of the host cert; TLS verify stays on")
+    ah.add_argument("--time-limit", type=int, default=600)
     st.add_parser("show")
     st.add_parser("check")
     tk = sub.add_parser("tokens").add_subparsers(dest="sub", required=True)
@@ -152,10 +157,11 @@ def _dispatch(args, home: Path, deps, clock) -> int:
                 st.set(args.name, v)
             print("restart intake to apply")
         elif args.sub == "api-host":
-            # D-2026-12-26-12: both roles on the LLM host api host; the key is
-            # read at runtime from the credential file, never written here.
-            kv = hosts_mod.api_host_settings(args.credential_file,
-                                           args.ca_cert, args.time_limit)
+            # D-2026-12-26-12: both roles on one api host; the key is read
+            # at runtime from the credential file, never written here.
+            kv = hosts_mod.api_host_settings(
+                args.endpoint, args.credential_file, args.ca_cert,
+                args.time_limit, args.credential_var)
             for k, v in kv.items():
                 st.set(k, v)
             # key names only, never values

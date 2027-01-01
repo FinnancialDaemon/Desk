@@ -12,7 +12,7 @@ What each adapter guarantees, and nothing else:
   exactly one credential variable; the working directory may not hold the credential or any symbolic link.
 - the working-directory hash covers every file (skills, MCP config, system prompt), the command and the parameters, and goes into the run record.
 Nothing is defaulted except the model: a missing endpoint, command, working directory, time limit or credential
-file is refused by name; an unset `host.<role>.model` falls back to the Desk LLM host role default (DEFAULT_MODELS).
+file is refused by name; an unset `host.<role>.model` falls back to the Desk role default (DEFAULT_MODELS).
 """
 from __future__ import annotations
 
@@ -38,20 +38,17 @@ from .host import HostResult, HostStop, Usage
 NAMES = ("api", "claude", "agy", "opencode", "hermes")
 AGENTS = NAMES[1:]
 ROLES = ("analyst", "counsel")
-# Desk LLM defaults (D-2026-12-26-12): the host is the LLM host provider; the ids are exactly the ones
-# the owner's provider notes lists on the endpoint ("<id>" in OpenCode references). analyst =
+# Desk LLM defaults (D-2026-12-26-12), used when a role's model is unset. analyst =
 # mistral-large-4 (orchestration/analysis), counsel = ergo (alias flagship-best, the adversarial
 # second opinion); the optional long-context evidence/radar pass uses nemotron-3-super-120b.
 # Every model is overridable per role with `host.<role>.model`. The credential is still read
 # only from its mode-600 file path: no key in code, logs or commits.
 DEFAULT_MODELS = {"analyst": "mistral-large-4", "counsel": "ergo"}
 RADAR_MODEL = "nemotron-3-super-120b"          # optional long-context evidence/radar passes
-# The LLM host base URL (the owner's provider notes) and the chat endpoint the `api`
-# host posts to; the API key itself is never in code: credential_var names
-# the KEY=VALUE line of the credential file that is read at runtime.
-LLM_BASE_URL = "https://<LLM_HOST>/v1"
-LLM_CHAT_ENDPOINT = LLM_BASE_URL + "/chat/completions"
-LLM_CREDENTIAL_VAR = "LLM_API_KEY"
+# No endpoint is in code: the owner passes it. The API key is never in code
+# either: credential_var names the KEY=VALUE line of the credential file that
+# is read at runtime; this is the preset's default name for that line.
+API_CREDENTIAL_VAR = "LLM_API_KEY"
 FEEDER_NAMES = ("DataFeeder", "NewsFeeder", "Screener", "Registrar-Hub")
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 RATE_RE = re.compile(r"rate[_ -]?limit|too many requests|\b429\b", re.I)
@@ -233,7 +230,7 @@ class ApiHost(_Base):
         except (TypeError, ValueError):
             raise ConfigError("host api parameters must be JSON values") from None
         # direct to the allow-listed endpoint: no proxy, and a redirect is
-        # an error (it could leave the allow-list). ca_cert (e.g. the LLM host
+        # an error (it could leave the allow-list). ca_cert (e.g. an
         # internal CA): verification stays CERT_REQUIRED, never disabled.
         handlers = [urllib.request.ProxyHandler({}), _NoRedirect()]
         if spec.ca_cert:
@@ -323,7 +320,7 @@ def from_settings(st) -> "RoleHosts":
     for role in ROLES:
         g = lambda f, role=role: st.get(f"host.{role}.{f}")
         name = st.get(f"{role}_host")
-        model = g("model") or DEFAULT_MODELS[role]                     # Desk LLM host default; host.<role>.model overrides it
+        model = g("model") or DEFAULT_MODELS[role]                     # Desk default; host.<role>.model overrides it
         if name == "api":                                              # an api role ignores fields that belong to an agent
             params = [("model", model)]
             temp = g("temperature")                                    # optional; unset = the provider's default
@@ -348,20 +345,22 @@ def from_settings(st) -> "RoleHosts":
     return RoleHosts(*specs)
 
 
-def api_host_settings(credential_file, ca_cert, time_limit_seconds=600) -> dict:
-    """The D-2026-12-26-12 wiring as settings keys: both roles on the LLM host
-    `api` host (endpoint above, models from DEFAULT_MODELS), the key read at
-    runtime from `credential_file`'s LLM_API_KEY line, TLS verified against
-    `ca_cert`. Returns the key/value dict; nothing is stored or defaulted
-    here (`desk settings api-host` writes it via Settings.set)."""
+def api_host_settings(endpoint, credential_file, ca_cert,
+                      time_limit_seconds=600,
+                      credential_var=API_CREDENTIAL_VAR) -> dict:
+    """The D-2026-12-26-12 wiring as settings keys: both roles on one `api`
+    host at the owner's `endpoint` (models from DEFAULT_MODELS), the key read
+    at runtime from `credential_file`'s `credential_var` line, TLS verified
+    against `ca_cert`. Returns the key/value dict; nothing is stored here
+    (`desk settings api-host` writes it via Settings.set)."""
     out: dict = {}
     for role in ROLES:
         out[f"{role}_host"] = "api"
         # vendors must differ (same_vendor): one provider, two role ids
-        out[f"{role}_vendor"] = f"api-host-{role}"
-        out[f"host.{role}.endpoint"] = LLM_CHAT_ENDPOINT
+        out[f"{role}_vendor"] = f"api-{role}"
+        out[f"host.{role}.endpoint"] = str(endpoint)
         out[f"host.{role}.credential_file"] = str(credential_file)
-        out[f"host.{role}.credential_var"] = LLM_CREDENTIAL_VAR
+        out[f"host.{role}.credential_var"] = credential_var
         out[f"host.{role}.ca_cert"] = str(ca_cert)
         out[f"host.{role}.time_limit_seconds"] = time_limit_seconds
     return out

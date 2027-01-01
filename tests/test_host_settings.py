@@ -121,8 +121,8 @@ def test_an_api_role_needs_a_credential_file(tmp_path):
     st.data["host.counsel.credential_file"] = v
 
 
-def test_unset_model_falls_back_to_the_api_host_desk_default_and_config_overrides(tmp_path):
-    # D-2026-12-26-12: LLM host ids exactly as the owner's provider notes lists them ("<id>" in OpenCode refs)
+def test_unset_model_falls_back_to_the_desk_default_and_config_overrides(tmp_path):
+    # D-2026-12-26-12: the Desk's own model defaults
     assert H.DEFAULT_MODELS == {"analyst": "mistral-large-4", "counsel": "ergo"}    # ergo = alias flagship-best
     assert H.RADAR_MODEL == "nemotron-3-super-120b"                                # optional radar/evidence passes
     st, _ = host_settings(tmp_path)
@@ -351,7 +351,10 @@ def test_a_blank_intake_dsn_variable_is_refused(tmp_path, monkeypatch):
         config.dsn(tmp_path, "intake")
 
 
-# --- LLM host wiring (D-2026-12-26-12) ----------------------------------
+# --- api host wiring (D-2026-12-26-12) --------------------------------
+ENDPOINT = "https://llm.example.com/v1/chat/completions"
+
+
 def test_new_host_fields_validate(tmp_path):
     st, _ = host_settings(tmp_path)
     st.set("host.analyst.credential_var", "LLM_API_KEY")
@@ -368,7 +371,7 @@ def test_new_host_fields_validate(tmp_path):
             st.set(k, v)
 
 
-def test_api_host_preset_writes_base_url_models_and_env_key(tmp_path):
+def test_api_host_preset_writes_endpoint_models_and_env_key(tmp_path):
     if shutil.which("openssl") is None:
         pytest.skip("openssl not available")
     envf = tmp_path / "hermes.env"
@@ -378,9 +381,10 @@ def test_api_host_preset_writes_base_url_models_and_env_key(tmp_path):
                     "-nodes", "-keyout", str(tmp_path / "k.pem"),
                     "-out", str(tmp_path / "ca.crt"), "-days", "1",
                     "-subj", "/CN=localhost"], check=True, capture_output=True)
-    ks = H.api_host_settings(str(envf), str(tmp_path / "ca.crt"), 300)
-    assert ks["host.analyst.endpoint"] == H.LLM_CHAT_ENDPOINT
-    assert ks["host.counsel.endpoint"] == H.LLM_CHAT_ENDPOINT
+    ks = H.api_host_settings(
+        ENDPOINT, str(envf), str(tmp_path / "ca.crt"), 300)
+    assert ks["host.analyst.endpoint"] == ENDPOINT
+    assert ks["host.counsel.endpoint"] == ENDPOINT
     assert ks["host.analyst.credential_var"] == "LLM_API_KEY"
     assert ks["host.counsel.credential_var"] == "LLM_API_KEY"
     assert ks["analyst_vendor"] != ks["counsel_vendor"]  # same_vendor ok
@@ -417,6 +421,7 @@ def test_cli_settings_api_host_writes_keys_not_the_secret(tmp_path, capsys):
     ca = tmp_path / "ca.crt"
     ca.write_text("pem\n")
     code = cli.main(["--home", str(tmp_path), "settings", "api-host",
+                     "--endpoint", ENDPOINT,
                      "--credential-file", str(envf), "--ca-cert", str(ca),
                      "--time-limit", "120"], {"store": MemStore()})
     assert code == 0
@@ -425,7 +430,31 @@ def test_cli_settings_api_host_writes_keys_not_the_secret(tmp_path, capsys):
     assert SECRET not in (tmp_path / "settings.json").read_text()
     st = S.Settings(tmp_path)
     assert st.get("analyst_host") == st.get("counsel_host") == "api"
-    assert st.get("host.analyst.endpoint") == H.LLM_CHAT_ENDPOINT
+    assert st.get("host.analyst.endpoint") == ENDPOINT
     assert st.get("host.counsel.credential_var") == "LLM_API_KEY"
     assert st.get("host.analyst.ca_cert") == str(ca)
     assert st.get("host.analyst.time_limit_seconds") == 120
+
+
+def test_cli_settings_api_host_needs_an_endpoint(tmp_path, capsys):
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--home", str(tmp_path), "settings", "api-host",
+                  "--credential-file", "/x/.env", "--ca-cert", "/x/ca"],
+                 {"store": MemStore()})
+    assert e.value.code == 2
+    assert "--endpoint" in capsys.readouterr().err
+    assert not (tmp_path / "settings.json").exists()
+
+
+def test_cli_settings_api_host_takes_another_key_name(tmp_path):
+    code = cli.main(["--home", str(tmp_path), "settings", "api-host",
+                     "--endpoint", ENDPOINT,
+                     "--credential-file", str(tmp_path / ".env"),
+                     "--credential-var", "MY_KEY",
+                     "--ca-cert", str(tmp_path / "ca.crt")],
+                    {"store": MemStore()})
+    assert code == 0
+    st = S.Settings(tmp_path)
+    for role in H.ROLES:
+        assert st.get(f"host.{role}.credential_var") == "MY_KEY"
+        assert st.get(f"host.{role}.endpoint") == ENDPOINT

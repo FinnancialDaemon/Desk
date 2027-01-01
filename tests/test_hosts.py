@@ -500,7 +500,7 @@ def test_negative_or_non_finite_cost_and_tokens_are_unreadable_usage(tmp_path, f
     assert u is None or (u.tokens_in is None and u.cost is None)
 
 
-# --- LLM host wiring (D-2026-12-26-12): env-file credential + CA cert --------
+# --- api host wiring (D-2026-12-26-12): env-file credential + CA cert --------
 def fakehttps(tmp_path, replies):
     """Loopback HTTPS server, fresh self-signed cert; returns (Fake, ca)."""
     if shutil.which("openssl") is None:
@@ -519,10 +519,10 @@ def fakehttps(tmp_path, replies):
     return f, d / "ca.crt"
 
 
-def test_api_host_constants_match_the_provider_doc():
-    assert H.LLM_BASE_URL == "https://<LLM_HOST>/v1"
-    assert H.LLM_CHAT_ENDPOINT == H.LLM_BASE_URL + "/chat/completions"
-    assert H.LLM_CREDENTIAL_VAR == "LLM_API_KEY"
+def test_no_endpoint_is_built_in():
+    src = Path(H.__file__).read_text()
+    assert "https://" not in src
+    assert H.API_CREDENTIAL_VAR == "LLM_API_KEY"
     assert H.DEFAULT_MODELS["analyst"] == "mistral-large-4"
 
 
@@ -552,7 +552,7 @@ def test_api_host_reads_bearer_from_a_key_value_file(tmp_path, fakehttp):
     envf.chmod(0o600)
     h = H.build_host(api_spec(tmp_path, f.url, credential_file=envf,
                               credential_var="LLM_API_KEY"))
-    r = h.run_session("analyst", "api-host-analyst", "p", None)
+    r = h.run_session("analyst", "api-analyst", "p", None)
     assert r.text == "hello"
     assert f.seen[0]["headers"]["Authorization"] == "Bearer " + SECRET
 
@@ -561,7 +561,7 @@ def test_api_host_ca_cert_verifies_a_self_signed_endpoint(tmp_path):
     f, ca = fakehttps(tmp_path, [OK_API])
     try:
         h = H.build_host(api_spec(tmp_path, f.url, ca_cert=str(ca)))
-        r = h.run_session("analyst", "api-host-analyst", "p", None)
+        r = h.run_session("analyst", "api-analyst", "p", None)
         assert r.text == "hello"
     finally:
         f.close()
