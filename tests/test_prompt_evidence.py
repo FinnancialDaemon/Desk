@@ -6,7 +6,7 @@ import json
 from datetime import date, timedelta
 
 from desk import prompts
-from fixtures import FakeSource, draft, snapshot
+from fixtures import FakeSource, draft, profile, snapshot
 
 
 # --- helpers ---
@@ -46,7 +46,8 @@ def _varied_bars_snap():
 def _both_prompts(snap):
     """(analyst_prompt, counsel_prompt) for a snapshot."""
     a = prompts.analyst_prompt(
-        prompts.load_role("analyst"), {"origin": "system"}, snap)
+        prompts.load_role("analyst"), {"origin": "system"}, snap,
+        profile())
     c = prompts.counsel_prompt(
         prompts.load_role("counsel"), {"origin": "system"}, snap,
         draft(), {"validator": {"valid": True, "rules": ["V1"]}}, 1)

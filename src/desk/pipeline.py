@@ -226,7 +226,8 @@ class RunJob:
 
     def _analyst_draft(self, c, snap, meter, costs, n, feedback):
         """One Analyst call and its validation -> {n, raw, body, validator}. A reply that is not a JSON object is a V1 failure."""
-        text = self._call("analyst", c, prompts.analyst_prompt(self.analyst_role, {"origin": c.origin}, snap, feedback), meter, costs)
+        text = self._call("analyst", c, prompts.analyst_prompt(self.analyst_role, {"origin": c.origin}, snap,
+                                                              self.profile, feedback), meter, costs)
         try:
             raw = parse_json_object(text)
         except DraftError:

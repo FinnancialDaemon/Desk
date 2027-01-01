@@ -55,5 +55,11 @@ Short answers, say what was not verified. Do not commit or push unless asked.
 - One user-name validator (`tokens.USER_PART`) for `tokens create` and `tokens audit --user`: 1 to 24 chars.
 - `credential_env` deny-list (`settings.BAD_ENV`) widened: TLS-trust, loader, runtime-option (Java, Node, Perl, Ruby, Python), shell-startup, XDG, package-manager, `*_BASE_URL` variables.
 
+## 2027-01-01 Validator limits in the prompt
+The Analyst prompt states the limits of the active profile
+(`prompts.limits_block`). No threshold is written in
+`agents/analyst.md`; a test enforces it. Change a limit only with
+`desk profile set|use`.
+
 ## 2026-12-22 evidence (D83, R13-approved)
 Prompt evidence now includes the daily bars table (trusted DataFeeder data, oldest first) and each news item's published_at. No route, CLI, bundle, schema or validator changed. The Toolkit (IF-S21) is still NOT wired into either host adapter.
